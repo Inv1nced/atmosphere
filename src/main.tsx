@@ -613,7 +613,9 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
     <div className="pixel-shell" inert={intro}>
       <a className="skip" href="#main-content">К содержимому</a>
       <header className="pixel-top">
-        <h1 className="pixel-brand"><Icon name={full ? 'player' : 'star'} /><span translate="no">Atmosphere</span></h1>
+        <h1 className="pixel-brand">
+          <img src={import.meta.env.BASE_URL + 'atmosphere-wordmark.webp'} alt="Atmosphere" width={2048} height={682} />
+        </h1>
         {full ? <div className="full-header-controls">
           <Volume engine={engine} snapshot={snapshot} />
         </div> : <nav className="pixel-navigation" aria-label="Разделы">

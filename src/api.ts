@@ -11,13 +11,14 @@ export type Track = {
   external_urls?: { spotify?: string }
   is_playable?: boolean
   is_local?: boolean
+  duration_ms?: number
 }
 export type Playlist = {
   id: string; uri: string; name: string
   images?: Image[] | null
   external_urls?: { spotify?: string }
 }
-export type Page<T> = { items: T[]; next: string | null; offset: number }
+export type Page<T> = { items: T[]; next: string | null; offset: number; total?: number }
 export type SavedTrack = { track: Track | null }
 export type PlaylistEntry = { item?: Track | null; track?: Track | null; is_local?: boolean } | null
 
@@ -37,7 +38,12 @@ export function playable(track: Track | null | undefined): track is Track {
   return Boolean(track && !track.is_local && track.is_playable !== false && trackUri.test(track.uri))
 }
 
-export type PlaySelection = { uri: string; playlist?: { uri: string; position: number }; following?: string[] }
+export type PlaySelection = {
+  uri: string
+  playlist?: { uri: string; position: number }
+  following?: string[]
+  positionMs?: number
+}
 
 export function followingTracks(tracks: (Track | null)[], index: number) {
   return [...tracks.slice(index + 1), ...tracks.slice(0, index)].filter(playable).map(track => track.uri)
@@ -47,13 +53,16 @@ export function playbackRequest(deviceId: string, selection: PlaySelection): [st
   if (!deviceId || !trackUri.test(selection.uri)) {
     throw new SpotifyError('Трек или устройство Atmosphere недоступны.')
   }
+  const context = selection.playlist
+    ? { context_uri: selection.playlist.uri, offset: { position: selection.playlist.position } }
+    : { uris: [...new Set([selection.uri, ...(selection.following ?? []).filter(uri => trackUri.test(uri))])] }
+  const position = selection.positionMs
   return [
     `me/player/play?${new URLSearchParams({ device_id: deviceId })}`,
     {
       method: 'PUT',
-      body: JSON.stringify(selection.playlist
-        ? { context_uri: selection.playlist.uri, offset: { position: selection.playlist.position } }
-        : { uris: [...new Set([selection.uri, ...(selection.following ?? []).filter(uri => trackUri.test(uri))])] }),
+      body: JSON.stringify(typeof position === 'number' && Number.isFinite(position) && position >= 0
+        ? { ...context, position_ms: Math.floor(position) } : context),
     },
   ]
 }
@@ -132,6 +141,16 @@ export class SpotifyApi {
     if (!trackUri.test(uri)) throw new SpotifyError('Нет корректного адреса трека Spotify.')
     const params = new URLSearchParams({ uris: uri })
     return this.request<void>(`me/library?${params}`, { method: 'PUT' }, 'empty')
+  }
+
+  removeTrack(uri: string) {
+    if (!trackUri.test(uri)) throw new SpotifyError('Нет корректного адреса трека Spotify.')
+    return this.request<void>(`me/library?${new URLSearchParams({ uris: uri })}`, { method: 'DELETE' }, 'empty')
+  }
+
+  playbackMode(deviceId: string, mode: 'shuffle' | 'repeat', state: string, signal: AbortSignal) {
+    const params = new URLSearchParams({ device_id: deviceId, state })
+    return this.request<void>(`me/player/${mode}?${params}`, { method: 'PUT', signal }, 'empty')
   }
 
   start(deviceId: string, selection: PlaySelection, signal: AbortSignal) {

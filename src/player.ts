@@ -318,6 +318,17 @@ export class AtmospherePlayer {
     await this.confirm(player, signal, state => confirmsTrack(state, selection.uri))
   }, 'SDK подтвердил воспроизведение')
 
+  playbackMode = (mode: 'shuffle' | 'repeat') => this.run(async (player, deviceId, signal) => {
+    const before = this.snapshot.state
+    if (!before) return
+    const repeatModes = ['off', 'context', 'track'] as const
+    const nextRepeat = (before.repeat_mode + 1) % repeatModes.length
+    const nextShuffle = !before.shuffle
+    await this.api.playbackMode(deviceId, mode, mode === 'shuffle' ? String(nextShuffle) : repeatModes[nextRepeat], signal)
+    await this.confirm(player, signal, state => Boolean(state &&
+      (mode === 'shuffle' ? state.shuffle === nextShuffle : state.repeat_mode === nextRepeat)))
+  }, 'Режим воспроизведения обновлён')
+
   command = (command: Command, value = 0) => this.run(async (player, _deviceId, signal) => {
     const before = this.snapshot.state
     if (!before || !canCommand(before, command)) throw new SpotifyError('Действие недоступно для текущего трека.')

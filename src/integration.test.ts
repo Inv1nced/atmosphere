@@ -116,6 +116,20 @@ describe('Web API requests', () => {
     expect(() => apiUrl('https://example.com/v1/leak')).toThrow(SpotifyError)
   })
 
+  it('starts queue playback at the selected track and restores the saved position on demand', () => {
+    const uri = 'spotify:track:current'
+    const [, init] = playbackRequest('device', {
+      uri,
+      following: [uri, 'invalid', 'spotify:track:after'],
+      positionMs: 23_000.9,
+    })
+    expect(JSON.parse(init.body as string)).toEqual({
+      uris: [uri, 'spotify:track:after'], position_ms: 23_000,
+    })
+    const [, invalid] = playbackRequest('device', { uri, positionMs: -1 })
+    expect(JSON.parse(invalid.body as string)).toEqual({ uris: [uri] })
+  })
+
   it('sends an encoded search query, limits Personal searches to ten and retries a 401 once', async () => {
     const refresh = vi.fn<typeof fetch>().mockImplementation(async () => tokenResponse())
     const session = new SpotifySession(signedIn(), () => {}, refresh)

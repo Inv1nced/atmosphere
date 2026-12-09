@@ -15,6 +15,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/press-start-2p": "^5.3.1",
+    "motion": "^15.0.2",
+    "pixelarticons": "^2.4.2",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

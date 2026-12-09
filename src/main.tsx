@@ -670,8 +670,8 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
 
 function Privacy() {
   return <details className="privacy"><summary>Конфиденциальность</summary>
-    <p>Atmosphere использует доступ к профилю, плейлистам, просмотру и изменению медиатеки и управлению плеером для работы этой вкладки. В локальной версии токены хранятся в сессии вкладки, на GitHub Pages — в памяти страницы. Последний трек и его позиция хранятся в этом браузере отдельно для каждого аккаунта. Запросы к аккаунту и защищённое воспроизведение обрабатывает Spotify.</p>
-    <p>Кнопка «Выйти» очищает локальную сессию. Разрешение приложения можно отозвать в <a href="https://www.spotify.com/account/apps/" target="_blank" rel="noreferrer">настройках Spotify</a>.</p>
+    <p>Atmosphere использует доступ к профилю, плейлистам, просмотру и изменению медиатеки и управлению плеером для работы плеера. Токены входа хранятся в этом браузере, чтобы вход сохранялся после закрытия вкладки. Последний трек и его позиция хранятся в этом браузере отдельно для каждого аккаунта. Запросы к аккаунту и защищённое воспроизведение обрабатывает Spotify.</p>
+    <p>Кнопка «Выйти» удаляет сохранённый вход. Разрешение приложения можно отозвать в <a href="https://www.spotify.com/account/apps/" target="_blank" rel="noreferrer">настройках Spotify</a>.</p>
   </details>
 }
 
@@ -683,14 +683,20 @@ function App() {
   const [showIntro] = useState(() => new URLSearchParams(location.search).has('code'))
   const [profileError, setProfileError] = useState('')
   const initialized = useRef(false)
-  const [session] = useState(() => new SpotifySession(sessionStorage, () => {
-    setError('Сессия истекла или доступ отозван. Войди снова.')
+  const [session] = useState(() => new SpotifySession(sessionStorage, changed => {
+    setError(changed ? 'Вход изменился в другой вкладке. Обнови страницу или войди снова.' : 'Сессия истекла или доступ отозван. Войди снова.')
     setStatus('signed-out')
     setProfile('')
     setAccountId('')
     setProfileError('')
   }))
   const [api] = useState(() => new SpotifyApi(session))
+
+  useEffect(() => {
+    const sync = (event: StorageEvent) => session.sync(event)
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [session])
 
   useEffect(() => {
     if (initialized.current) return

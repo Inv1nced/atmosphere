@@ -87,6 +87,35 @@ describe('PKCE and token refresh', () => {
     expect(storage.length).toBe(0)
   })
 
+  it('migrates the local session and restores a rotated refresh token in a new tab', async () => {
+    const durable = memoryStorage()
+    const oldTab = signedIn(0)
+    const fetchToken = vi.fn<typeof fetch>().mockResolvedValue(tokenResponse('second', 'rotated'))
+    const original = new SpotifySession(oldTab, () => {}, fetchToken, durable)
+    expect(oldTab.getItem('atmosphere.session')).toBeNull()
+    const reopened = new SpotifySession(memoryStorage(), () => {}, fetchToken, durable)
+    await expect(reopened.token()).resolves.toBe('second')
+    await expect(original.token()).resolves.toBe('second')
+    expect(fetchToken).toHaveBeenCalledOnce()
+    expect(JSON.parse(durable.getItem(durable.key(0)!)!)).toMatchObject({ refresh: 'rotated' })
+  })
+
+  it('honors logout from another tab during an in-flight refresh', async () => {
+    const durable = memoryStorage()
+    const first = new SpotifySession(signedIn(0), () => {}, fetch, durable)
+    let finish!: (response: Response) => void
+    const fetchToken: typeof fetch = () => new Promise(resolve => { finish = resolve })
+    const changed = vi.fn()
+    const second = new SpotifySession(memoryStorage(), changed, fetchToken, durable)
+    const request = second.token()
+    first.clear()
+    finish(tokenResponse())
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+    expect(changed).toHaveBeenCalledWith(true)
+    expect(second.active).toBe(false)
+    expect(new SpotifySession(memoryStorage(), () => {}, fetch, durable).active).toBe(false)
+  })
+
   it('cannot restore tokens when refresh resolves after logout', async () => {
     let finish!: (response: Response) => void
     const fetchToken = vi.fn<typeof fetch>().mockImplementation(() => new Promise(resolve => { finish = resolve }))

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beginLogin, SpotifyError, SpotifySession } from './auth'
-import { canSaveTrack, playable, searchPageSize, SpotifyApi, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type SavedTrack, type Track } from './api'
+import { canSaveTrack, followingTracks, playable, searchPageSize, SpotifyApi, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type SavedTrack, type Track } from './api'
 import { AtmospherePlayer, canCommand, errorMessage, positionAt } from './player'
 import './styles.css'
-import { GlassPlayer } from './GlassPlayer'
+import { ExpandedPlayer } from './ExpandedPlayer'
 
 function spotifyLink(uri: string, url?: string) {
   try {
@@ -101,8 +101,8 @@ function Library({ api, selected, select }: {
 
 type TrackHandlers = { canPlay: boolean; play: (selection: PlaySelection) => void }
 
-function TrackRow({ track, handlers, playlist, blocked = false, actions }: {
-  track: Track; handlers: TrackHandlers; playlist?: PlaySelection['playlist']; blocked?: boolean; actions?: ReactNode
+function TrackRow({ track, handlers, playlist, following, blocked = false, actions }: {
+  track: Track; handlers: TrackHandlers; playlist?: PlaySelection['playlist']; following?: string[]; blocked?: boolean; actions?: ReactNode
 }) {
   const link = spotifyLink(track.uri, track.external_urls?.spotify)
   const available = !blocked && playable(track)
@@ -117,7 +117,7 @@ function TrackRow({ track, handlers, playlist, blocked = false, actions }: {
       {actions}
       <button className="row-play" disabled={!handlers.canPlay || !available} aria-label={`Включить: ${track.name}`}
         title={available ? 'Включить в Atmosphere' : 'Трек недоступен для запуска'}
-        onClick={() => handlers.play({ uri: track.uri, playlist })}>▶</button>
+        onClick={() => handlers.play({ uri: track.uri, playlist, following })}>▶</button>
     </div>
   </li>
 }
@@ -149,12 +149,13 @@ const libraryAccessMessage = 'Spotify не дал доступ к медиате
 
 function LikedTracks({ api, handlers, revision }: { api: SpotifyApi; handlers: TrackHandlers; revision: number }) {
   const data = usePage<SavedTrack>('me/tracks?limit=20', api, libraryAccessMessage, revision)
+  const tracks = data.page?.items.map(({ track }) => track) ?? []
   return <>
     <div className="section-title"><h2>Любимые треки</h2></div>
     <PageState data={data} empty="Здесь появятся треки, которые ты сохранишь из поиска или в Spotify.">
       <ul className="list">
-        {data.page?.items.map(({ track }, index) => track
-          ? <TrackRow key={track.uri + index} track={track} handlers={handlers} />
+        {tracks.map((track, index) => track
+          ? <TrackRow key={track.uri + index} track={track} handlers={handlers} following={followingTracks(tracks, index)} />
           : <li className="unavailable" key={index}>Композиция недоступна</li>)}
       </ul>
     </PageState>
@@ -213,7 +214,7 @@ function SearchTracks({ tracks, api, handlers, onSaved }: {
       const isSaved = saved.has(track.uri)
       const saving = pending.has(track.uri)
       const label = isSaved ? 'В любимых' : saving ? 'Сохраняется' : 'Добавить в любимые'
-      return <TrackRow key={track.uri + index} track={track} handlers={handlers} actions={canSaveTrack(track)
+      return <TrackRow key={track.uri + index} track={track} handlers={handlers} following={followingTracks(tracks, index)} actions={canSaveTrack(track)
         ? <button className="save-track" disabled={isSaved || saving || missingAccess} title={label}
             aria-label={`${label}: ${track.name}`} onClick={() => { void save(track) }}>{isSaved ? '✓' : saving ? '…' : '+'}</button>
         : undefined} />
@@ -371,16 +372,38 @@ function PlayerPanel({ engine, expanded, setExpanded }: {
         {events.map(({ at, text }, index) => <li key={at + '-' + index}><time>{new Date(at).toLocaleTimeString('ru-RU')}</time> {text}</li>)}
       </ul></details>
     </footer>
-    <GlassPlayer open={expanded && Boolean(track)} onDismiss={() => setExpanded(false)}>
-      {track && <div className="glass-track">
-        <div className="glass-track-cover"><Cover src={track.album?.images?.[0]?.url} /></div>
-        <div className="glass-track-details">
-          <h2>{link ? <a href={link} target="_blank" rel="noreferrer">{track.name}</a> : track.name}</h2>
-          <p>{track.artists?.map(artist => artist.name).join(', ') || track.album?.name}</p>
-          <Transport engine={engine} state={state} sampledAt={sampledAt} enabled={controls} />
+    <ExpandedPlayer open={expanded && Boolean(track)} onDismiss={() => setExpanded(false)}
+      cover={track?.album?.images?.[0]?.url} title={track?.name ?? ''} link={link}
+      artist={track?.artists?.map(artist => artist.name).join(', ') || track?.album?.name}
+      trackKey={track?.uid ?? track?.uri}>
+      <div className="expanded-controls">
+        <div className="expanded-buttons">
+          <button className="expanded-skip" type="button" aria-label="Предыдущий трек"
+            disabled={!controls || !canCommand(state, 'previous')} onClick={() => { void engine.command('previous') }}>⏮</button>
+          <div className="expanded-switch" role="group" aria-label="Воспроизведение" data-paused={state?.paused}>
+            <button type="button" aria-pressed={state?.paused === false}
+              disabled={!controls || (state?.paused === true && !canCommand(state, 'resume'))}
+              onClick={() => { if (state?.paused) void engine.command('resume') }}>Играть</button>
+            <button type="button" aria-pressed={state?.paused === true}
+              disabled={!controls || (state?.paused === false && !canCommand(state, 'pause'))}
+              onClick={() => { if (state && !state.paused) void engine.command('pause') }}>Пауза</button>
+          </div>
+          <button className="expanded-skip" type="button" aria-label="Следующий трек"
+            disabled={!controls || !canCommand(state, 'next')} onClick={() => { void engine.command('next') }}>⏭</button>
         </div>
-      </div>}
-    </GlassPlayer>
+        <Progress key={track?.uid ?? track?.uri} engine={engine} state={state} enabled={controls} sampledAt={sampledAt} />
+        <div className="expanded-volume">
+          <button type="button" aria-label="Уменьшить громкость" disabled={!controls || volume <= 0}
+            onClick={() => { void engine.setVolume(Math.max(0, volume - .05)) }}>−</button>
+          <Slider name="Громкость" max={100} value={Math.round(volume * 100)}
+            disabled={!controls} commit={value => { void engine.setVolume(value / 100) }} />
+          <button type="button" aria-label="Увеличить громкость" disabled={!controls || volume >= 1}
+            onClick={() => { void engine.setVolume(Math.min(1, volume + .05)) }}>+</button>
+          <output>{Math.round(volume * 100)}%</output>
+        </div>
+        {error && <p className="notice" role="alert">{error}</p>}
+      </div>
+    </ExpandedPlayer>
   </>
 }
 

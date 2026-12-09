@@ -37,7 +37,11 @@ export function playable(track: Track | null | undefined): track is Track {
   return Boolean(track && !track.is_local && track.is_playable !== false && trackUri.test(track.uri))
 }
 
-export type PlaySelection = { uri: string; playlist?: { uri: string; position: number } }
+export type PlaySelection = { uri: string; playlist?: { uri: string; position: number }; following?: string[] }
+
+export function followingTracks(tracks: (Track | null)[], index: number) {
+  return [...tracks.slice(index + 1), ...tracks.slice(0, index)].filter(playable).map(track => track.uri)
+}
 
 export function playbackRequest(deviceId: string, selection: PlaySelection): [string, RequestInit] {
   if (!deviceId || !trackUri.test(selection.uri)) {
@@ -49,7 +53,7 @@ export function playbackRequest(deviceId: string, selection: PlaySelection): [st
       method: 'PUT',
       body: JSON.stringify(selection.playlist
         ? { context_uri: selection.playlist.uri, offset: { position: selection.playlist.position } }
-        : { uris: [selection.uri] }),
+        : { uris: [...new Set([selection.uri, ...(selection.following ?? []).filter(uri => trackUri.test(uri))])] }),
     },
   ]
 }

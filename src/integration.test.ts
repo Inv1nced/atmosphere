@@ -108,6 +108,8 @@ describe('Web API requests', () => {
     expect(apiUrl(path).searchParams.get('device_id')).toBe('device/id')
     expect(init.method).toBe('PUT')
     expect(JSON.parse(init.body as string)).toEqual({ uris: [uri] })
+    const [, queue] = playbackRequest('device', { uri, following: ['spotify:track:next', uri, 'invalid'] })
+    expect(JSON.parse(queue.body as string)).toEqual({ uris: [uri, 'spotify:track:next'] })
     const [, playlist] = playbackRequest('device', { uri, playlist: { uri: 'spotify:playlist:foo', position: 21 } })
     expect(JSON.parse(playlist.body as string)).toEqual({ context_uri: 'spotify:playlist:foo', offset: { position: 21 } })
     expect(() => playbackRequest('', { uri })).toThrow(SpotifyError)

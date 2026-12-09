@@ -8,8 +8,7 @@ import '@fontsource/press-start-2p/latin-400.css'
 import '@fontsource/press-start-2p/cyrillic-400.css'
 import '@fontsource/ibm-plex-mono/latin-400.css'
 import '@fontsource/ibm-plex-mono/cyrillic-400.css'
-import '@fontsource/ibm-plex-mono/latin-600.css'
-import '@fontsource/ibm-plex-mono/cyrillic-600.css'
+import '@fontsource-variable/pixelify-sans'
 import './styles.css'
 import './pixel.css'
 
@@ -45,8 +44,8 @@ function PixelCover({ src, size, eager }: { src: string; size: number; eager: bo
   </span>
 }
 
-function Cover({ src, eager = false, size = 18 }: { src?: string; eager?: boolean; size?: number }) {
-  if (!src) return <span className="cover cover-empty" aria-hidden="true"><Icon name="note" /></span>
+function Cover({ src, eager = false, size = 48 }: { src?: string; eager?: boolean; size?: number }) {
+  if (!src) return <span className="cover pixel-cover cover-empty" aria-hidden="true"><Icon name="note" /></span>
   return <PixelCover key={src + ':' + size} src={src} size={size} eager={eager} />
 }
 
@@ -116,7 +115,7 @@ function PlaylistGrid({ api, select }: { api: SpotifyApi; select: (playlist: Pla
   return <PageState data={data} empty="Spotify не вернул плейлисты.">
     <ul className="playlist-grid">{data.page?.items.filter(Boolean).map(playlist => <li key={playlist.id}>
       <button onClick={() => select(playlist)}>
-        <Cover src={playlist.images?.[0]?.url} size={24} />
+        <Cover src={playlist.images?.[0]?.url} size={64} />
         <strong>{playlist.name}</strong>
       </button>
     </li>)}</ul>
@@ -133,7 +132,7 @@ function TrackRow({ track, handlers, playlist, following, blocked = false, actio
   const current = track.uri === handlers.currentUri
   return <li className="track-row" data-current={current}>
     <button className="row-play" disabled={!handlers.canPlay || !available} aria-label={`Включить: ${track.name}`}
-      title={available ? `Включить: ${track.name}` : 'Трек недоступен для запуска'}
+      title={available ? undefined : 'Трек недоступен для запуска'}
       onClick={() => handlers.play({ uri: track.uri, playlist, following })}>
       <span className="row-indicator"><Icon name={current && handlers.playing ? 'player' : 'play'} /></span>
       <Cover src={track.album?.images?.[0]?.url} />
@@ -488,7 +487,7 @@ function PlayerPanel({ engine, snapshot, track, open }: {
     <PlaybackNotice snapshot={snapshot} engine={engine} />
     <div className="mini-player-row">
       <div className="playing">
-        <button className="art-button" onClick={open} aria-label="Открыть проигрыватель" title="Открыть проигрыватель"><Cover src={track?.cover} eager size={24} /></button>
+        <button className="art-button" onClick={open} aria-label="Открыть проигрыватель" title="Открыть проигрыватель"><Cover src={track?.cover} eager size={64} /></button>
         <div className="metadata">
           {link ? <a href={link} target="_blank" rel="noreferrer" title={track.name}>{track.name}</a> : <strong>Трек не выбран</strong>}
           {track && <span>{track.artists}</span>}
@@ -510,7 +509,7 @@ function FullPlayer({ engine, snapshot, track, findMusic }: {
     <PlaybackNotice snapshot={snapshot} engine={engine} />
     <div className="full-art">
       <div className="vinyl" data-active={playing} aria-hidden="true" />
-      <div className="full-cover"><Cover src={track?.cover} eager size={40} /></div>
+      <div className="full-cover"><Cover src={track?.cover} eager size={96} /></div>
     </div>
     <div className="full-metadata">
       <h2>{link ? <a href={link} target="_blank" rel="noreferrer">{track.name}</a> : 'Трек не выбран'}</h2>

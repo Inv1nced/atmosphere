@@ -36,6 +36,8 @@ function loadSdk() {
 }
 
 type Playback = Spotify.PlaybackState
+const commandConfirmation = [0, 180, 400, 700, 1100, 1700, 2300]
+const startupConfirmation = [...commandConfirmation, 1600, 2400, 3400]
 export type Command = 'pause' | 'resume' | 'next' | 'previous' | 'seek'
 export const commandMethod = {
   pause: 'pause', resume: 'resume', next: 'nextTrack', previous: 'previousTrack', seek: 'seek',
@@ -266,8 +268,11 @@ export class AtmospherePlayer {
     if (!signal.aborted && !this.snapshot.busy && this.snapshot.volume !== volume) this.update({ volume })
   }
 
-  private async confirm(player: Spotify.Player, signal: AbortSignal, predicate: (state: Playback | null) => boolean) {
-    for (const wait of [0, 180, 400, 700, 1100, 1700, 2300]) {
+  private async confirm(
+    player: Spotify.Player, signal: AbortSignal, predicate: (state: Playback | null) => boolean,
+    schedule = commandConfirmation,
+  ) {
+    for (const wait of schedule) {
       signal.throwIfAborted()
       if (wait) await delay(wait, signal)
       if (predicate(this.snapshot.state)) return
@@ -315,7 +320,8 @@ export class AtmospherePlayer {
       if (this.deviceId !== deviceId) throw new SpotifyError('Устройство Atmosphere сменилось. Повтори действие.')
       await this.api.start(deviceId, selection, signal)
     }
-    await this.confirm(player, signal, state => confirmsTrack(state, selection.uri))
+    // Initial playback can wait for Spotify Connect and the protected audio stream.
+    await this.confirm(player, signal, state => confirmsTrack(state, selection.uri), startupConfirmation)
   }, 'SDK подтвердил воспроизведение')
 
   playbackMode = (mode: 'shuffle' | 'repeat') => this.run(async (player, deviceId, signal) => {

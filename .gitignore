@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env*
+!.env.example
+*.log
+token*.json
+.spotify/
+.browser-profile/
+playwright-report/
+test-results/
+.DS_Store

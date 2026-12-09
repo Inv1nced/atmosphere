@@ -1,5 +1,5 @@
 import { useAnimate } from 'motion/react-mini'
-import { useEffect } from 'react'
+import { useEffect, type CSSProperties } from 'react'
 
 import {
   ArrowBarLeft, ArrowBarRight, CellularSignal3, ChevronLeft, ChevronRight,
@@ -68,13 +68,22 @@ export function PixelSweep({ epoch }: { epoch: number }) {
 }
 
 const levels = [8, 10, 14, 19, 24, 30, 38, 47, 54, 49, 42, 33, 28, 35, 30, 34, 42, 51, 55, 61, 75, 94, 100, 84, 68, 50, 61, 57, 45, 59, 62, 51, 44, 38, 32, 29, 32, 36, 33, 27, 30, 35, 44, 45, 37, 30, 22, 17, 13, 10, 7]
+const desktopLevels = levels.flatMap((level, index) => index % 2 === 0 && index + 1 < levels.length
+  ? [level, Math.round((level + levels[index + 1]) / 2)] : [level])
+const equalizerRows = 8
+
 export function Equalizer({ active, compact = false }: { active: boolean; compact?: boolean }) {
-  const bars = compact ? levels.slice(14, 30) : levels
-  return <div className="pixel-eq" data-active={active} aria-hidden="true">
-    {bars.map((size, index) => <i key={index} style={{
-      height: size + '%',
-      animationDelay: -(index * 89 % 430) + 'ms',
-      animationDuration: 440 + index * 31 % 410 + 'ms',
-    }} />)}
+  const bars = compact ? levels.slice(14, 30) : desktopLevels
+  return <div className="pixel-eq" data-active={active} aria-hidden="true"
+    style={{ '--rows': equalizerRows } as CSSProperties}>
+    {bars.map((size, index) => {
+      const peak = Math.max(2, Math.round(size * equalizerRows / 100))
+      const echo = index % 3 === 0 ? peak - 1 : Math.ceil(peak * .65)
+      return <i key={index} style={{
+        '--rest': Math.max(1, Math.ceil(peak * .43)),
+        '--peak': peak,
+        '--echo': Math.max(1, echo),
+      } as CSSProperties} />
+    })}
   </div>
 }

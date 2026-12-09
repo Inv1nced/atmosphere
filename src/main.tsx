@@ -23,34 +23,31 @@ function spotifyLink(uri: string, url?: string) {
   return match ? `https://open.spotify.com/${match[1]}/${match[2]}` : undefined
 }
 
-const coverSize = 128
-
-function PixelCover({ src }: { src: string }) {
+function PixelCover({ src, size, eager }: { src: string; size: number; eager: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [ready, setReady] = useState(false)
 
-  function render(image: HTMLImageElement) {
+  function rasterize(image: HTMLImageElement) {
     const context = canvas.current?.getContext('2d')
     if (!context || !image.naturalWidth || !image.naturalHeight) return
-    const scale = Math.min(coverSize / image.naturalWidth, coverSize / image.naturalHeight)
-    const width = Math.round(image.naturalWidth * scale)
-    const height = Math.round(image.naturalHeight * scale)
-    context.drawImage(image, Math.floor((coverSize - width) / 2), Math.floor((coverSize - height) / 2), width, height)
+    const scale = size / Math.max(image.naturalWidth, image.naturalHeight)
+    const width = Math.max(1, Math.round(image.naturalWidth * scale))
+    const height = Math.max(1, Math.round(image.naturalHeight * scale))
+    context.imageSmoothingQuality = 'high'
+    context.drawImage(image, Math.floor((size - width) / 2), Math.floor((size - height) / 2), width, height)
     setReady(true)
   }
 
-  return <div className="pixel-cover" data-ready={ready}>
-    <img className="cover" src={src} alt="" width={coverSize} height={coverSize}
-      onLoad={event => render(event.currentTarget)} referrerPolicy="no-referrer" />
-    <canvas className="cover" ref={canvas} width={coverSize} height={coverSize} aria-hidden="true" />
-  </div>
+  return <span className="cover pixel-cover" data-ready={ready}>
+    <img src={src} alt="" width={size} height={size} loading={eager ? 'eager' : 'lazy'}
+      onLoad={event => rasterize(event.currentTarget)} referrerPolicy="no-referrer" />
+    <canvas ref={canvas} width={size} height={size} aria-hidden="true" />
+  </span>
 }
 
-function Cover({ src, eager = false, pixelated = false }: { src?: string; eager?: boolean; pixelated?: boolean }) {
+function Cover({ src, eager = false, size = 18 }: { src?: string; eager?: boolean; size?: number }) {
   if (!src) return <span className="cover cover-empty" aria-hidden="true"><Icon name="note" /></span>
-  if (pixelated) return <PixelCover key={src} src={src} />
-  return <img className="cover" src={src} alt="" width={coverSize} height={coverSize}
-    loading={eager ? 'eager' : 'lazy'} referrerPolicy="no-referrer" />
+  return <PixelCover key={src + ':' + size} src={src} size={size} eager={eager} />
 }
 
 function IconButton({ icon, label, onClick, disabled, active, className = '', children }: {
@@ -119,7 +116,7 @@ function PlaylistGrid({ api, select }: { api: SpotifyApi; select: (playlist: Pla
   return <PageState data={data} empty="Spotify не вернул плейлисты.">
     <ul className="playlist-grid">{data.page?.items.filter(Boolean).map(playlist => <li key={playlist.id}>
       <button onClick={() => select(playlist)}>
-        <Cover src={playlist.images?.[0]?.url} />
+        <Cover src={playlist.images?.[0]?.url} size={24} />
         <strong>{playlist.name}</strong>
       </button>
     </li>)}</ul>
@@ -491,7 +488,7 @@ function PlayerPanel({ engine, snapshot, track, open }: {
     <PlaybackNotice snapshot={snapshot} engine={engine} />
     <div className="mini-player-row">
       <div className="playing">
-        <button className="art-button" onClick={open} aria-label="Открыть проигрыватель" title="Открыть проигрыватель"><Cover src={track?.cover} eager /></button>
+        <button className="art-button" onClick={open} aria-label="Открыть проигрыватель" title="Открыть проигрыватель"><Cover src={track?.cover} eager size={24} /></button>
         <div className="metadata">
           {link ? <a href={link} target="_blank" rel="noreferrer" title={track.name}>{track.name}</a> : <strong>Трек не выбран</strong>}
           {track && <span>{track.artists}</span>}
@@ -513,7 +510,7 @@ function FullPlayer({ engine, snapshot, track, findMusic }: {
     <PlaybackNotice snapshot={snapshot} engine={engine} />
     <div className="full-art">
       <div className="vinyl" data-active={playing} aria-hidden="true" />
-      <div className="full-cover"><Cover src={track?.cover} pixelated /></div>
+      <div className="full-cover"><Cover src={track?.cover} eager size={40} /></div>
     </div>
     <div className="full-metadata">
       <h2>{link ? <a href={link} target="_blank" rel="noreferrer">{track.name}</a> : 'Трек не выбран'}</h2>

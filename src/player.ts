@@ -279,16 +279,19 @@ export class AtmospherePlayer {
 
   private async run(action: (player: Spotify.Player, deviceId: string, signal: AbortSignal) => Promise<void>, event: string) {
     const { player, deviceId, lifecycle } = this
-    if (!player || !deviceId || !lifecycle || this.snapshot.busy || !this.available || this.snapshot.status !== 'ready') return
+    if (!player || !deviceId || !lifecycle || this.snapshot.busy || !this.available || this.snapshot.status !== 'ready') return false
     const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(45_000)])
     this.update({ busy: true, error: '' })
     try {
       await action(player, deviceId, signal)
-      if (!signal.aborted && this.deviceId === deviceId) this.update({}, event)
+      if (signal.aborted || this.deviceId !== deviceId) return false
+      this.update({}, event)
+      return true
     } catch (error) {
       if (!lifecycle.signal.aborted) {
         this.update({ error: errorMessage(error, this.snapshot.error || 'Плеер не выполнил действие. Повтори попытку.') }, 'Команда не подтверждена')
       }
+      return false
     } finally {
       if (!lifecycle.signal.aborted) this.update({ busy: false })
     }

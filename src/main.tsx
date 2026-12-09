@@ -4,6 +4,7 @@ import { beginLogin, SpotifyError, SpotifySession } from './auth'
 import { canSaveTrack, playable, searchPageSize, SpotifyApi, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type SavedTrack, type Track } from './api'
 import { AtmospherePlayer, canCommand, errorMessage, positionAt } from './player'
 import './styles.css'
+import { GlassPlayer } from './GlassPlayer'
 
 function spotifyLink(uri: string, url?: string) {
   try {
@@ -313,48 +314,74 @@ function Progress({ engine, state, sampledAt, enabled }: {
   </div>
 }
 
-function PlayerPanel({ engine }: { engine: AtmospherePlayer }) {
+function Transport({ engine, state, sampledAt, enabled }: {
+  engine: AtmospherePlayer; state: Spotify.PlaybackState | null; sampledAt: number; enabled: boolean
+}) {
+  const track = state?.track_window.current_track
+  const toggle = state?.paused ? 'resume' : 'pause'
+
+  return <div className="transport">
+      <div className="transport-buttons">
+        <button disabled={!enabled || !canCommand(state, 'previous')} title="Предыдущий трек" aria-label="Предыдущий трек" onClick={() => { void engine.command('previous') }}>⏮</button>
+        <button className="primary" disabled={!enabled || !canCommand(state, toggle)} onClick={() => { void engine.command(toggle) }}>
+          {toggle === 'resume' ? 'Продолжить' : 'Пауза'}
+        </button>
+        <button disabled={!enabled || !canCommand(state, 'next')} title="Следующий трек" aria-label="Следующий трек" onClick={() => { void engine.command('next') }}>⏭</button>
+      </div>
+      <Progress key={track?.uid ?? track?.uri} engine={engine} state={state} enabled={enabled} sampledAt={sampledAt} />
+    </div>
+}
+
+function PlayerPanel({ engine, expanded, setExpanded }: {
+  engine: AtmospherePlayer; expanded: boolean; setExpanded: (open: boolean) => void
+}) {
   const { state, sampledAt, busy, volume, status, error, events } = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const controls = status === 'ready' && !busy
   const track = state?.track_window.current_track
   const link = track && spotifyLink(track.uri)
-  const toggle = state?.paused ? 'resume' : 'pause'
   const label = { connecting: 'Подключение', offline: 'Нет сети', error: 'Ошибка подключения', ready: 'Готов' }[status]
   const actualStatus = state && status === 'ready'
     ? state.loading ? 'Загрузка трека' : state.paused ? 'Пауза' : 'Воспроизводится'
     : label
 
-  return <footer className="player" aria-label="Плеер">
-    <div className="player-status">
-      <span role="status" className="status"><i data-state={status} aria-hidden="true" />{busy ? 'Выполняется команда…' : actualStatus}</span>
-      <button className="quiet" disabled={busy || status === 'connecting' || status === 'offline'} onClick={() => { void engine.connect() }}>Переподключить</button>
-    </div>
-    {error && <p className="notice" role="alert">{error}</p>}
-    <div className="player-row">
-      <div className="playing">
-        <Cover src={track?.album?.images?.[0]?.url} />
-        <div className="metadata">
-          {link ? <a href={link} target="_blank" rel="noreferrer">{track?.name} ↗</a> : <strong>{track?.name || 'Трек не выбран'}</strong>}
-          {track && <span>{track.artists?.map(artist => artist.name).join(', ') || track.album?.name}</span>}
+  return <>
+    <footer className="player" aria-label="Плеер">
+      <div className="player-status">
+        <span role="status" className="status"><i data-state={status} aria-hidden="true" />{busy ? 'Выполняется команда…' : actualStatus}</span>
+        <div className="player-status-actions">
+          <button className="quiet" type="button" aria-haspopup="dialog" disabled={!track}
+            onClick={() => setExpanded(true)}>Развернуть</button>
+          <button className="quiet" disabled={busy || status === 'connecting' || status === 'offline'} onClick={() => { void engine.connect() }}>Переподключить</button>
         </div>
       </div>
-      <div className="transport">
-        <div className="transport-buttons">
-          <button disabled={!controls || !canCommand(state, 'previous')} title="Предыдущий трек" aria-label="Предыдущий трек" onClick={() => { void engine.command('previous') }}>⏮</button>
-          <button className="primary" disabled={!controls || !canCommand(state, toggle)} onClick={() => { void engine.command(toggle) }}>
-            {toggle === 'resume' ? 'Продолжить' : 'Пауза'}
-          </button>
-          <button disabled={!controls || !canCommand(state, 'next')} title="Следующий трек" aria-label="Следующий трек" onClick={() => { void engine.command('next') }}>⏭</button>
+      {error && <p className="notice" role="alert">{error}</p>}
+      <div className="player-row">
+        <div className="playing">
+          <Cover src={track?.album?.images?.[0]?.url} />
+          <div className="metadata">
+            {link ? <a href={link} target="_blank" rel="noreferrer">{track?.name} ↗</a> : <strong>{track?.name || 'Трек не выбран'}</strong>}
+            {track && <span>{track.artists?.map(artist => artist.name).join(', ') || track.album?.name}</span>}
+          </div>
         </div>
-        <Progress key={track?.uid ?? track?.uri} engine={engine} state={state} enabled={controls} sampledAt={sampledAt} />
+        <Transport engine={engine} state={state} sampledAt={sampledAt} enabled={controls} />
+        <div className="volume"><span>Громкость</span><Slider name="Громкость" max={100} value={Math.round(volume * 100)}
+          disabled={!controls} commit={value => { void engine.setVolume(value / 100) }} /><output>{Math.round(volume * 100)}%</output></div>
       </div>
-      <div className="volume"><span>Громкость</span><Slider name="Громкость" max={100} value={Math.round(volume * 100)}
-        disabled={!controls} commit={value => { void engine.setVolume(value / 100) }} /><output>{Math.round(volume * 100)}%</output></div>
-    </div>
-    <details className="diagnostics"><summary>Диагностика</summary><ul>
-      {events.map(({ at, text }, index) => <li key={at + '-' + index}><time>{new Date(at).toLocaleTimeString('ru-RU')}</time> {text}</li>)}
-    </ul></details>
-  </footer>
+      <details className="diagnostics"><summary>Диагностика</summary><ul>
+        {events.map(({ at, text }, index) => <li key={at + '-' + index}><time>{new Date(at).toLocaleTimeString('ru-RU')}</time> {text}</li>)}
+      </ul></details>
+    </footer>
+    <GlassPlayer open={expanded && Boolean(track)} onDismiss={() => setExpanded(false)}>
+      {track && <div className="glass-track">
+        <div className="glass-track-cover"><Cover src={track.album?.images?.[0]?.url} /></div>
+        <div className="glass-track-details">
+          <h2>{link ? <a href={link} target="_blank" rel="noreferrer">{track.name}</a> : track.name}</h2>
+          <p>{track.artists?.map(artist => artist.name).join(', ') || track.album?.name}</p>
+          <Transport engine={engine} state={state} sampledAt={sampledAt} enabled={controls} />
+        </div>
+      </div>}
+    </GlassPlayer>
+  </>
 }
 
 function Workspace({ session, api, account }: { session: SpotifySession; api: SpotifyApi; account: string }) {
@@ -362,6 +389,7 @@ function Workspace({ session, api, account }: { session: SpotifySession; api: Sp
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const [selected, select] = useState<LibrarySelection>(null)
   const [libraryRevision, setLibraryRevision] = useState(0)
+  const [expanded, setExpanded] = useState(false)
   useEffect(() => {
     const online = () => { void engine.connect() }
     window.addEventListener('online', online)
@@ -379,17 +407,18 @@ function Workspace({ session, api, account }: { session: SpotifySession; api: Sp
       <Library api={api} selected={selected} select={select} />
       <Search api={api} selected={selected} clear={() => select(null)} libraryRevision={libraryRevision}
         onSaved={() => setLibraryRevision(value => value + 1)} handlers={{
-        canPlay: snapshot.status === 'ready' && !snapshot.busy, play: selection => { void engine.play(selection) },
+        canPlay: snapshot.status === 'ready' && !snapshot.busy,
+        play: selection => { void engine.play(selection).then(confirmed => { if (confirmed) setExpanded(true) }) },
       }} />
     </main>
-    <PlayerPanel engine={engine} />
+    <PlayerPanel engine={engine} expanded={expanded} setExpanded={setExpanded} />
     {account && <p className="account-error" role="alert">{account}</p>}
   </>
 }
 
 function Privacy() {
   return <details className="privacy"><summary>Конфиденциальность</summary>
-    <p>Atmosphere использует доступ к профилю, плейлистам, просмотру и изменению медиатеки и управлению плеером для работы этой вкладки. В локальной версии токены хранятся в сессии вкладки, на GitHub Pages — в памяти страницы. Запросы к аккаунту и защищённое воспроизведение обрабатывает Spotify.</p>
+    <p>Atmosphere использует доступ к профилю, плейлистам, просмотру и изменению медиатеки и управлению плеером для работы этой вкладки. Токены хранятся в сессии вкладки. Запросы к аккаунту и защищённое воспроизведение обрабатывает Spotify.</p>
     <p>Кнопка «Выйти» очищает локальную сессию. Разрешение приложения можно отозвать в <a href="https://www.spotify.com/account/apps/" target="_blank" rel="noreferrer">настройках Spotify</a>.</p>
   </details>
 }
@@ -456,7 +485,7 @@ function App() {
       </main>}
     <div className="disclosure">
       <Privacy />
-      <a className="spotify-brand" href="https://open.spotify.com/" target="_blank" rel="noreferrer"><img src={import.meta.env.BASE_URL + 'spotify-white.svg'} alt="Spotify" width="79" /></a>
+      <a className="spotify-brand" href="https://open.spotify.com/" target="_blank" rel="noreferrer"><img src={`${import.meta.env.BASE_URL}spotify-white.svg`} alt="Spotify" width="79" /></a>
     </div>
   </div>
 }

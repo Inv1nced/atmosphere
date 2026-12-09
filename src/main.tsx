@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { beginLogin, SpotifyError, SpotifySession } from './auth'
 import { canSaveTrack, followingTracks, playable, searchPageSize, SpotifyApi, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type SavedTrack, type Track } from './api'
 import { AtmospherePlayer, canCommand, errorMessage, positionAt } from './player'
+import { useCoverAccent } from './cover-accent'
 import { Equalizer, Icon, Intro, PixelSweep, type IconName } from './pixel'
 import '@fontsource/press-start-2p/latin-400.css'
 import '@fontsource/press-start-2p/cyrillic-400.css'
@@ -135,7 +136,7 @@ function TrackRow({ track, handlers, playlist, following, blocked = false, actio
       title={available ? undefined : 'Трек недоступен для запуска'}
       onClick={() => handlers.play({ uri: track.uri, playlist, following })}>
       <span className="row-indicator"><Icon name={current && handlers.playing ? 'player' : 'play'} /></span>
-      <Cover src={track.album?.images?.[0]?.url} />
+      <Cover src={track.album?.images?.[0]?.url} size={64} />
       <span className="metadata">
         <strong>{track.name}</strong>
         <span>{track.artists?.map(artist => artist.name).join(', ') || (available ? '' : 'Недоступно для запуска')}</span>
@@ -144,7 +145,7 @@ function TrackRow({ track, handlers, playlist, following, blocked = false, actio
     <div className="track-actions">
       {actions}
       {typeof track.duration_ms === 'number' && <span className="track-duration">{timecode(track.duration_ms)}</span>}
-      {link && <a className="icon-button" href={link} target="_blank" rel="noreferrer"
+      {link && <a className="icon-button track-link" href={link} target="_blank" rel="noreferrer"
         title="Открыть в Spotify" aria-label={`Открыть в Spotify: ${track.name}`}><Icon name="more" /></a>}
     </div>
   </li>
@@ -198,7 +199,7 @@ function LikedTracks({ api, handlers, revision, onSaved }: {
 
   return <>
     <ScreenTitle name="Любимые треки" icon="heart" detail={typeof data.page?.total === 'number' ? trackCount(data.page.total) : undefined} />
-    <div className="pixel-pane clipped">
+    <div className="pixel-pane liked-pane">
       {notice && <p role="alert" className="notice">{notice}</p>}
       <PageState data={data} empty="Здесь появятся треки, которые ты сохранишь из поиска или в Spotify.">
         <ul className="list">{tracks.map((track, index) => <TrackRow key={track.uri + index} track={track}
@@ -216,7 +217,7 @@ function trackCount(total: number) {
 }
 
 function ScreenTitle({ name, icon, detail, id }: { name: string; icon: IconName; detail?: string; id?: string }) {
-  return <header className="pixel-heading">
+  return <header className="pixel-heading" data-library={icon === 'heart'}>
     <h2 id={id}><Icon name={icon} />{name}</h2>
     {detail && <div className="screen-detail"><span>{detail}</span></div>}
   </header>
@@ -515,8 +516,10 @@ function FullPlayer({ engine, snapshot, track, findMusic }: {
       <h2>{link ? <a href={link} target="_blank" rel="noreferrer">{track.name}</a> : 'Трек не выбран'}</h2>
       {track ? <p>{track.artists}</p> : <button onClick={findMusic}>Открыть любимые треки</button>}
     </div>
-    <Equalizer active={playing} />
-    <Progress key={track?.uri} engine={engine} state={snapshot.state} sampledAt={snapshot.sampledAt} track={track} enabled={!snapshot.busy && snapshot.status === 'ready'} />
+    <div className="full-timeline">
+      <Equalizer active={playing} />
+      <Progress key={track?.uri} engine={engine} state={snapshot.state} sampledAt={snapshot.sampledAt} track={track} enabled={!snapshot.busy && snapshot.status === 'ready'} />
+    </div>
     <Transport engine={engine} snapshot={snapshot} track={track} />
   </section>
 }
@@ -549,6 +552,7 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
   const settings = useRef<HTMLDialogElement>(null)
   const touchStart = useRef<{ x: number; y: number } | null>(null)
   const full = screen === 'player'
+  const accent = useCoverAccent(full ? track?.cover : undefined)
   const index = screens.findIndex(item => item.id === screen)
 
   const navigate = useCallback((next: Screen) => {
@@ -604,22 +608,17 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
     playing: Boolean(live && !live.paused && !live.loading),
   }
 
-  return <div className="pixel-app" data-full={full}>
+  return <div className="pixel-app" data-full={full}
+    style={full && accent ? { '--cover-color': accent } as CSSProperties : undefined}>
     <div className="pixel-shell" inert={intro}>
       <a className="skip" href="#main-content">К содержимому</a>
       <header className="pixel-top">
         <h1 className="pixel-brand"><Icon name={full ? 'player' : 'star'} /><span translate="no">Atmosphere</span></h1>
         {full ? <div className="full-header-controls">
-          <IconButton icon="back" label="Предыдущий раздел" className="nav-arrow" onClick={() => navigate('liked')} />
           <Volume engine={engine} snapshot={snapshot} />
-          <IconButton icon="forward" label="Следующий раздел" className="nav-arrow" onClick={() => navigate('playlists')} />
         </div> : <nav className="pixel-navigation" aria-label="Разделы">
-            <IconButton icon="back" label="Предыдущий раздел" className="nav-arrow" disabled={index <= 0}
-              onClick={() => navigate(screens[index - 1].id)} />
             {screens.map(item => <IconButton key={item.id} icon={item.icon} label={item.title} active={screen === item.id}
-              className={'nav-tab nav-' + item.id} onClick={() => navigate(item.id)} />)}
-            <IconButton icon="forward" label="Следующий раздел" className="nav-arrow" disabled={index === screens.length - 1}
-              onClick={() => navigate(screens[index + 1].id)} />
+              className="nav-tab" onClick={() => navigate(item.id)} />)}
           </nav>}
         <div className="pixel-utilities">
           <a className="pixel-spotify" href="https://open.spotify.com/" target="_blank" rel="noreferrer"><img src={import.meta.env.BASE_URL + 'spotify-white.svg'} alt="Spotify" width="69" /></a>

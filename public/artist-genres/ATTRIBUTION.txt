@@ -1,0 +1,13 @@
+Atmosphere artist genre index
+Source: MusicBrainz contributors and the MetaBrainz Foundation
+https://musicbrainz.org/
+https://musicbrainz.org/doc/About/Data_License
+https://data.metabrainz.org/pub/musicbrainz/data/json-dumps/20261209-001001/
+
+Artist genre data and this derived index are licensed under
+Creative Commons Attribution-NonCommercial-ShareAlike 3.0.
+https://creativecommons.org/licenses/by-nc-sa/3.0/
+
+Changes: matched MusicBrainz artists to their linked Spotify profiles,
+filtered conflicting links and non-positive genre votes, ranked genre tags,
+and split the result into static lookup files.

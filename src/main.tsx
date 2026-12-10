@@ -4,6 +4,8 @@ import { beginLogin, SpotifyError, SpotifySession } from './auth'
 import { artistId, canSaveTrack, followingTracks, playable, searchPageSize, SpotifyApi, type Album, type Artist, type ArtistCredit, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type Track } from './api'
 import { AtmospherePlayer, canCommand, errorMessage, positionAt } from './player'
 import { useCoverAccent } from './cover-accent'
+import { GenreBadge, genreAccent, genreLookupAvailable, useCurrentGenre, useGenrePreference } from './genre-ui'
+import type { GenreResult } from './genre-service'
 import { libraryAccessMessage, useLikedLibrary } from './liked-library'
 import { Equalizer, Icon, Intro, PixelSweep, type IconName } from './pixel'
 import coverSwitchSound from './cover-switch.mp3'
@@ -664,8 +666,9 @@ function readLastTrack(key?: string): NowPlaying | null {
   return null
 }
 
-function fromPlayback(state: Spotify.PlaybackState, sampledAt: number): NowPlaying {
-  const track = state.track_window.current_track
+function fromPlayback(state: Spotify.PlaybackState, sampledAt: number): NowPlaying | null {
+  const track = state.track_window?.current_track
+  if (!track?.name || !track.uri) return null
   return {
     uri: track.uri, name: track.name, artists: track.artists?.map(artist => artist.name).join(', ') || '',
     artistCredits: track.artists, cover: track.album?.images?.[0]?.url, duration: state.duration,
@@ -682,7 +685,7 @@ function useLastTrack(engine: AtmospherePlayer, state: Spotify.PlaybackState | n
       const { state, sampledAt } = engine.getSnapshot()
       if (!state || state.loading) return
       const track = fromPlayback(state, sampledAt)
-      if (!/^spotify:track:[A-Za-z0-9]+$/.test(track.uri) || track.duration <= 0) return
+      if (!track || !/^spotify:track:[A-Za-z0-9]+$/.test(track.uri) || track.duration <= 0) return
       if (storageKey) {
         try {
           localStorage.setItem(storageKey, JSON.stringify(track))
@@ -768,8 +771,8 @@ function PlaybackNotice({ snapshot, engine }: { snapshot: PlaybackSnapshot; engi
   </div>
 }
 
-function PlayerPanel({ engine, snapshot, track, open }: {
-  engine: AtmospherePlayer; snapshot: PlaybackSnapshot; track: NowPlaying | null; open: () => void
+function PlayerPanel({ engine, snapshot, track, genre, open }: {
+  engine: AtmospherePlayer; snapshot: PlaybackSnapshot; track: NowPlaying | null; genre?: GenreResult; open: () => void
 }) {
   const link = track && spotifyLink(track.uri)
   const playing = Boolean(snapshot.state && !snapshot.state.paused && !snapshot.state.loading)
@@ -781,6 +784,7 @@ function PlayerPanel({ engine, snapshot, track, open }: {
         <div className="metadata">
           {link ? <a href={link} target="_blank" rel="noreferrer" title={track.name}>{track.name}</a> : <strong>Трек не выбран</strong>}
           {track && <ArtistNames artists={track.artistCredits} fallback={track.artists} />}
+          <GenreBadge result={genre} />
         </div>
       </div>
       <Transport engine={engine} snapshot={snapshot} track={track} />
@@ -794,8 +798,8 @@ const playerDiscs = Object.values(import.meta.glob<string>('./discs/*.webp', {
   eager: true, import: 'default', query: '?url&no-inline',
 }))
 
-function FullPlayer({ engine, snapshot, track, disc, findMusic }: {
-  engine: AtmospherePlayer; snapshot: PlaybackSnapshot; track: NowPlaying | null; disc: string; findMusic: () => void
+function FullPlayer({ engine, snapshot, track, genre, disc, findMusic }: {
+  engine: AtmospherePlayer; snapshot: PlaybackSnapshot; track: NowPlaying | null; genre?: GenreResult; disc: string; findMusic: () => void
 }) {
   const link = track && spotifyLink(track.uri)
   const playing = Boolean(snapshot.state && !snapshot.state.paused && !snapshot.state.loading)
@@ -808,6 +812,7 @@ function FullPlayer({ engine, snapshot, track, disc, findMusic }: {
     <div className="full-metadata">
       <h2>{link ? <a href={link} target="_blank" rel="noreferrer">{track.name}</a> : 'Трек не выбран'}</h2>
       {track ? <p><ArtistNames artists={track.artistCredits} fallback={track.artists} /></p> : <button onClick={findMusic}>Открыть любимые треки</button>}
+      <GenreBadge result={genre} />
     </div>
     <div className="full-timeline">
       <Equalizer active={playing} />
@@ -1013,6 +1018,11 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot)
   const lastTrack = useLastTrack(engine, snapshot.state, accountId)
   const live = snapshot.state
+  const [artistGenres, setArtistGenres] = useGenrePreference('local')
+  const [genreLookup, setGenreLookup] = useGenrePreference('lookup')
+  const [genreColors, setGenreColors] = useGenrePreference('accent')
+  const genre = useCurrentGenre(live, artistGenres, genreLookup)
+  const genreColor = genreAccent(genre, genreColors)
   const track = live ? fromPlayback(live, snapshot.sampledAt) : lastTrack
   const [intro, setIntro] = useState(showIntro)
   const endIntro = useCallback(() => setIntro(false), [])
@@ -1110,7 +1120,10 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
   }
 
   return <OpenArtist.Provider value={openArtist}><div className="pixel-app" data-full={full}
-    style={full && accent ? { '--cover-color': accent } as CSSProperties : undefined}>
+    style={{
+      '--cover-color': full && accent ? accent : undefined,
+      '--genre-accent': genreColor,
+    } as CSSProperties}>
     <div className="pixel-shell" inert={intro}>
       <a className="skip" href="#main-content">К содержимому</a>
       <header className="pixel-top">
@@ -1134,7 +1147,7 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
         <Activity mode={screen === 'liked' ? 'visible' : 'hidden'}>
           <LikedTracks api={api} handlers={handlers} revision={libraryRevision} />
         </Activity>
-        {full && <FullPlayer engine={engine} snapshot={snapshot} track={track} disc={disc} findMusic={() => navigate('liked')} />}
+        {full && <FullPlayer engine={engine} snapshot={snapshot} track={track} genre={genre} disc={disc} findMusic={() => navigate('liked')} />}
         {screen === 'playlists' && <>
           <ScreenTitle icon="playlists" name="Плейлисты" />
           <div className="pixel-pane clipped">
@@ -1158,7 +1171,7 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
             : <section className="pixel-pane artist-pane"><p>Нажми на имя исполнителя под треком, чтобы открыть его профиль.</p></section>}
         </>}
       </main>
-      {!full && <PlayerPanel engine={engine} snapshot={snapshot} track={track} open={() => navigate('player')} />}
+      {!full && <PlayerPanel engine={engine} snapshot={snapshot} track={track} genre={genre} open={() => navigate('player')} />}
       <dialog className="pixel-settings" ref={settings} aria-labelledby="settings-title">
         <form method="dialog" className="settings-header"><h2 id="settings-title">Настройки</h2><button aria-label="Закрыть настройки"><Icon name="close" /></button></form>
         <p>{profile || 'Аккаунт Spotify'}</p>
@@ -1168,6 +1181,25 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
           <button onClick={logout}>Выйти</button>
         </div>
         <a href="https://open.spotify.com/playlist/37i9dQZF1EYkqdzj48dyYq" target="_blank" rel="noreferrer">AI DJ в Spotify ↗</a>
+        <fieldset className="genre-settings">
+          <legend>Жанры треков</legend>
+          <label><input type="checkbox" name="artist-genres" checked={artistGenres}
+            onChange={event => setArtistGenres(event.currentTarget.checked)} />
+            Показывать жанр исполнителя</label>
+          {genreLookupAvailable && <>
+            <label><input type="checkbox" name="genre-lookup" checked={genreLookup}
+              aria-describedby="genre-privacy" onChange={event => setGenreLookup(event.currentTarget.checked)} />
+              Искать жанр записи</label>
+            <p id="genre-privacy">Для поиска записи в MusicBrainz отправляются название и исполнитель
+              текущей песни или её публичный код ISRC.</p>
+          </>}
+          <label><input type="checkbox" name="genre-accent" checked={genreColors}
+            disabled={!artistGenres && !(genreLookupAvailable && genreLookup)}
+            onChange={event => setGenreColors(event.currentTarget.checked)} />Оформление по жанру</label>
+          <a href="https://musicbrainz.org/doc/About/Data_License" target="_blank" rel="noreferrer">
+            Данные MusicBrainz · CC BY-NC-SA 3.0
+          </a>
+        </fieldset>
         <Privacy />
         <details className="diagnostics"><summary>Диагностика</summary><ul>
           {snapshot.events.map(({ at, text }, eventIndex) => <li key={at + '-' + eventIndex}><time>{new Date(at).toLocaleTimeString('ru-RU')}</time> {text}</li>)}

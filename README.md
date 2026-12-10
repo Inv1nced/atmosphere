@@ -97,3 +97,91 @@ Preview также занимает `127.0.0.1:8888`, поэтому перед 
 - [PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow) · [Redirect URI](https://developer.spotify.com/documentation/web-api/concepts/redirect_uri)
 - [Запуск воспроизведения](https://developer.spotify.com/personal/documentation/web-api/reference/start-a-users-playback) · [Права на плейлисты](https://developer.spotify.com/documentation/web-api/reference/get-playlists-items)
 - [Атрибуция, логотип и обложки](https://developer.spotify.com/personal/documentation/design) · [Spotify Developer Policy](https://developer.spotify.com/policy)
+
+## Жанры MusicBrainz
+
+По умолчанию Atmosphere показывает приблизительный жанр основного исполнителя
+текущего трека. Плеер берёт Spotify ID из Web Playback SDK и ищет точное
+совпадение в статическом справочнике. Браузер загружает только один из 64 файлов
+справочника с того же сайта. Название трека и идентификатор исполнителя не
+передаются внешним сервисам. Метка `≈` ведёт на страницу исполнителя в MusicBrainz.
+Локальный поиск можно отключить в настройках. Переключатель «Оформление по жанру»
+окрашивает рамку основной кнопки, шкалу прогресса, метку и эквалайзер полного
+плеера. Он по умолчанию выключен. Для неизвестных жанров сохраняются исходные
+цвета.
+
+| Жанр | Акцент |
+| --- | --- |
+| Хип-хоп | Приглушённый фиолетовый `#9274C9` |
+| Рок | Кораллово-красный `#C76C6C` |
+| Метал | Бордовый `#A65D70` |
+| Поп | Розово-фиолетовый `#B483B8` |
+| Электроника | Бирюзовый `#62ADA9` |
+| Фонк | Тёмный пурпурный `#995FAD` |
+| Джаз | Янтарный `#BE9B60` |
+| Соул и R&B | Медный `#BF886D` |
+| Инди | Серо-синий `#8499BB` |
+| Эмбиент | Холодный серо-фиолетовый `#777FA8` |
+| Классика | Кремовый `#B8AC93` |
+
+Справочник включает 104 499 профилей и собран из [JSON-дампа MusicBrainz от 9 декабря 2026 года][artist-dump].
+Если один Spotify ID указан у нескольких людей или групп, он исключается.
+Когда у нескольких жанров одинаковое число голосов, широкая категория выводится
+только при строгом большинстве соответствующих меток. Иначе метка скрывается.
+Жанровые данные распространяются на условиях [CC BY-NC-SA 3.0][mb-license].
+
+Чтобы обновить справочник, скачай `artist.tar.xz` и `SHA256SUMS`
+из [выбранного снимка][artist-dumps], сверь контрольную сумму и выполни:
+
+```sh
+set -o pipefail
+tar -xOf artist.tar.xz mbdump/artist | python3 scripts/build-artist-genres.py public/artist-genres
+```
+
+[artist-dump]: https://data.metabrainz.org/pub/musicbrainz/data/json-dumps/20261209-001001/
+[artist-dumps]: https://data.metabrainz.org/pub/musicbrainz/data/json-dumps/
+[mb-license]: https://musicbrainz.org/doc/About/Data_License
+
+### Дополнительный поиск по записи через прокси
+
+При настроенном сервере появляется отдельный переключатель «Искать жанр
+записи». Он по умолчанию выключен. При наличии результата по записи плеер
+использует его приоритетно.
+
+MusicBrainz требует идентифицируемый User-Agent, который приложение на GitHub Pages
+не может надёжно установить с помощью fetch. В репозитории есть отдельный Node.js
+адаптер для собственного сервера. Прокси слушает один процесс, проверяет Origin
+и допускает только используемые запросы MusicBrainz. Публичный адрес
+должен работать по HTTPS. Используй один экземпляр адаптера или общий лимитер
+перед несколькими экземплярами. Не сохраняй строки запросов в логах сервера и
+не передавай их системам аналитики.
+
+Прежде чем указать адрес прокси в сборке, проверь, что права приложения и его
+политика конфиденциальности разрешают отправку полей каталога Spotify в MusicBrainz
+через этот прокси. Согласие в интерфейсе само по себе не заменяет разрешение
+на передачу по [Spotify Developer Terms](https://developer.spotify.com/personal/documentation/terms)
+и [Spotify Developer Policy](https://developer.spotify.com/policy).
+При включённом поиске уходят публичный ISRC или название и имя первого
+исполнителя. Длительность и название альбома используются локально. Жанры
+MusicBrainz кешируются в браузере на 30 дней, отсутствие совпадения — на сутки.
+Кеш содержит хеш метаданных, результат и дату. Spotify ID, данные аккаунта,
+токены и список прослушиваний в новый кеш или прокси не передаются.
+
+Локальный запуск прокси с собственным контактным адресом:
+
+```sh
+ATMOSPHERE_GENRE_CONTACT='https://your-site.example/contact' \
+ATMOSPHERE_GENRE_ORIGINS='http://127.0.0.1:8888,https://inv1nced.github.io' \
+node scripts/musicbrainz-proxy.mjs
+```
+
+Для Vite dev добавь в `.env.local` (перезапусти Vite после изменения):
+
+```dotenv
+VITE_MUSICBRAINZ_PROXY_URL=http://127.0.0.1:8791/musicbrainz
+```
+
+Для GitHub Pages укажи HTTPS-адрес собственного прокси в
+`VITE_MUSICBRAINZ_PROXY_URL` на этапе сборки. Если адрес пуст, доступен
+локальный поиск по исполнителю. Данные жанров предоставлены сообществом MusicBrainz на условиях
+[CC BY-NC-SA 3.0](https://musicbrainz.org/doc/About/Data_License).

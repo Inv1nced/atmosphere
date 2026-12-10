@@ -4,9 +4,21 @@ const host = 'https://api.spotify.com'
 const trackUri = /^spotify:track:[A-Za-z0-9]+$/
 export const searchPageSize = 10
 export type Image = { url: string }
+export type ArtistCredit = { id?: string | null; uri?: string; name: string }
+export type Artist = ArtistCredit & { id: string; uri: string; images?: Image[]; external_urls?: { spotify?: string } }
+export type Album = {
+  id: string; uri: string; name: string; images?: Image[]
+  release_date?: string; external_urls?: { spotify?: string }
+}
+
+export function artistId(artist: ArtistCredit) {
+  if (typeof artist.id === 'string' && /^[A-Za-z0-9]+$/.test(artist.id)) return artist.id
+  return /^spotify:artist:([A-Za-z0-9]+)$/.exec(artist.uri ?? '')?.[1]
+}
+
 export type Track = {
   id: string | null; uri: string; name: string; type: string
-  artists?: { name: string }[]
+  artists?: ArtistCredit[]
   album?: { name?: string; images?: Image[] }
   external_urls?: { spotify?: string }
   is_playable?: boolean

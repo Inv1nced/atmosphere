@@ -71,9 +71,9 @@
 .liked-list .row-indicator > * { grid-area: 1 / 1; }
 .liked-row-number { font-size: .8rem; font-variant-numeric: tabular-nums; }
 .liked-list .row-indicator .pixel-icon { visibility: hidden; width: 19px; }
-.liked-list .row-play:is(:enabled:hover, :focus-visible) .row-indicator .pixel-icon,
+.liked-list .row-play:has(.row-play-target:is(:enabled:hover, :focus-visible)) .row-indicator .pixel-icon,
 .liked-list [data-current="true"] .row-indicator .pixel-icon { visibility: visible; color: var(--pixel-pink); }
-.liked-list .row-play:is(:enabled:hover, :focus-visible) .liked-row-number,
+.liked-list .row-play:has(.row-play-target:is(:enabled:hover, :focus-visible)) .liked-row-number,
 .liked-list [data-current="true"] .liked-row-number { visibility: hidden; }
 
 .pixel-app .liked-list .metadata { gap: 0; min-width: 0; }

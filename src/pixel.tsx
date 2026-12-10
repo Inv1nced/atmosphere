@@ -4,11 +4,12 @@ import { useEffect, type CSSProperties } from 'react'
 import {
   ArrowBarLeft, ArrowBarRight, CellularSignal3, ChevronLeft, ChevronRight,
   Close, GearSolid, Heart, Library, MoreHorizontal, Music, PauseSolid, Play,
-  Repeat, Search, Shuffle, Sparkle, Volume2,
+  Repeat, Search, Shuffle, Sparkle, User, Volume2,
 } from 'pixelarticons/react'
 
 const icons = {
   heart: Heart,
+  artist: User,
   player: CellularSignal3,
   playlists: Library,
   search: Search,

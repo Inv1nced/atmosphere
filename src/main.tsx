@@ -1,7 +1,7 @@
-import { Activity, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type TouchEvent } from 'react'
+import { Activity, createContext, useContext, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type TouchEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beginLogin, SpotifyError, SpotifySession } from './auth'
-import { canSaveTrack, followingTracks, playable, searchPageSize, SpotifyApi, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type Track } from './api'
+import { artistId, canSaveTrack, followingTracks, playable, searchPageSize, SpotifyApi, type Album, type Artist, type ArtistCredit, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type Track } from './api'
 import { AtmospherePlayer, canCommand, errorMessage, positionAt } from './player'
 import { useCoverAccent } from './cover-accent'
 import { libraryAccessMessage, useLikedLibrary } from './liked-library'
@@ -22,35 +22,71 @@ function spotifyLink(uri: string, url?: string) {
   } catch {
     // Use the canonical link when Spotify omits the public URL.
   }
-  const match = /^spotify:(track|playlist|episode):([A-Za-z0-9]+)$/.exec(uri)
+  const match = /^spotify:(track|playlist|episode|artist|album):([A-Za-z0-9]+)$/.exec(uri)
   return match ? `https://open.spotify.com/${match[1]}/${match[2]}` : undefined
 }
 
-function PixelCover({ src, size, eager }: { src: string; size: number; eager: boolean }) {
+function trimBlackFooter(context: CanvasRenderingContext2D, width: number, height: number) {
+  const pixels = context.getImageData(0, 0, width, height)
+  const { data } = pixels
+  const blackLevel = 16
+  const maxTrim = Math.floor(height * .2)
+  let trimmed = 0
+
+  while (trimmed <= maxTrim && trimmed < height) {
+    const start = (height - trimmed - 1) * width * 4
+    let x = start
+    for (; x < start + width * 4; x += 4) {
+      if (data[x] > blackLevel || data[x + 1] > blackLevel || data[x + 2] > blackLevel || data[x + 3] < 250) break
+    }
+    if (x < start + width * 4) break
+    trimmed++
+  }
+
+  if (trimmed < 2 || trimmed > maxTrim) return
+  context.canvas.height = height - trimmed
+  context.putImageData(pixels, 0, 0)
+}
+
+function PixelCover({ src, size, eager, portrait = false }: { src: string; size: number; eager: boolean; portrait?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [ready, setReady] = useState(false)
+  const [retryWithoutCors, setRetryWithoutCors] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const trimFooter = portrait && !retryWithoutCors
 
   function rasterize(image: HTMLImageElement) {
-    const context = canvas.current?.getContext('2d')
-    if (!context || !image.naturalWidth || !image.naturalHeight) return
+    const art = canvas.current
+    if (!art || !image.naturalWidth || !image.naturalHeight) return
     const scale = size / Math.max(image.naturalWidth, image.naturalHeight)
     const width = Math.max(1, Math.round(image.naturalWidth * scale))
     const height = Math.max(1, Math.round(image.naturalHeight * scale))
+    if (portrait) {
+      art.width = width
+      art.height = height
+    }
+    const context = art.getContext('2d')
+    if (!context) return
     context.imageSmoothingQuality = 'high'
-    context.drawImage(image, Math.floor((size - width) / 2), Math.floor((size - height) / 2), width, height)
+    context.drawImage(image, Math.floor((art.width - width) / 2), Math.floor((art.height - height) / 2), width, height)
+    if (trimFooter) trimBlackFooter(context, width, height)
     setReady(true)
   }
 
+  if (failed) return <span className="cover pixel-cover cover-empty" aria-hidden="true"><Icon name="note" /></span>
+
   return <span className="cover pixel-cover" data-ready={ready}>
-    <img src={src} alt="" width={size} height={size} loading={eager ? 'eager' : 'lazy'}
-      onLoad={event => rasterize(event.currentTarget)} referrerPolicy="no-referrer" />
+    <img key={String(trimFooter)} crossOrigin={trimFooter ? 'anonymous' : undefined}
+      src={src} alt="" width={size} height={size} loading={eager ? 'eager' : 'lazy'}
+      onLoad={event => rasterize(event.currentTarget)} referrerPolicy="no-referrer"
+      onError={portrait ? () => { if (trimFooter) setRetryWithoutCors(true); else setFailed(true) } : undefined} />
     <canvas ref={canvas} width={size} height={size} aria-hidden="true" />
   </span>
 }
 
-function Cover({ src, eager = false, size = 48 }: { src?: string; eager?: boolean; size?: number }) {
+function Cover({ src, eager = false, size = 48, portrait = false }: { src?: string; eager?: boolean; size?: number; portrait?: boolean }) {
   if (!src) return <span className="cover pixel-cover cover-empty" aria-hidden="true"><Icon name="note" /></span>
-  return <PixelCover key={src + ':' + size} src={src} size={size} eager={eager} />
+  return <PixelCover key={src + ':' + size} src={src} size={size} eager={eager} portrait={portrait} />
 }
 
 function IconButton({ icon, label, onClick, disabled, active, className = '', children }: {
@@ -131,27 +167,41 @@ type TrackHandlers = {
   preparePlayback: () => void; currentUri?: string; playing: boolean
 }
 
-function TrackRow({ track, handlers, playlist, following, blocked = false, actions, position }: {
+const OpenArtist = createContext<(artist: ArtistCredit & { id: string }) => void>(() => {})
+
+function ArtistNames({ artists, fallback }: { artists?: ArtistCredit[]; fallback?: string }) {
+  const open = useContext(OpenArtist)
+  if (!artists?.length) return <span className="artist-names">{fallback}</span>
+  return <span className="artist-names">{artists.map((artist, index) => {
+    const id = artistId(artist)
+    return <span key={index}>{index > 0 && ', '}{id
+      ? <button className="artist-name" type="button" onClick={() => open({ ...artist, id })}>{artist.name}</button>
+      : artist.name}</span>
+  })}</span>
+}
+
+function TrackRow({ track, handlers, playlist, following, blocked = false, actions, position, coverSize = 64 }: {
   track: Track; handlers: TrackHandlers; playlist?: PlaySelection['playlist']; following?: string[] | (() => string[])
-  blocked?: boolean; actions?: ReactNode; position?: number
+  blocked?: boolean; actions?: ReactNode; position?: number; coverSize?: number
 }) {
   const link = spotifyLink(track.uri, track.external_urls?.spotify)
   const available = !blocked && playable(track)
   const current = track.uri === handlers.currentUri
   return <li className="track-row" data-current={current}>
-    <button className="row-play" disabled={!handlers.canPlay || !available} aria-label={`Включить: ${track.name}`}
-      title={available ? undefined : 'Трек недоступен для запуска'}
-      onClick={() => handlers.play({ uri: track.uri, playlist, following: typeof following === 'function' ? following() : following })}>
+    <div className="row-play">
+      <button className="row-play-target" disabled={!handlers.canPlay || !available} aria-label={`Включить: ${track.name}`}
+        title={available ? undefined : 'Трек недоступен для запуска'}
+        onClick={() => handlers.play({ uri: track.uri, playlist, following: typeof following === 'function' ? following() : following })} />
       <span className="row-indicator" aria-hidden="true">
         {position !== undefined && <span className="liked-row-number">{position.toLocaleString('ru-RU')}</span>}
         <Icon name={current && handlers.playing ? 'player' : 'play'} />
       </span>
-      <Cover src={track.album?.images?.[0]?.url} size={64} />
+      <Cover src={track.album?.images?.[0]?.url} size={coverSize} />
       <span className="metadata">
         <strong>{track.name}</strong>
-        <span>{track.artists?.map(artist => artist.name).join(', ') || (available ? '' : 'Недоступно для запуска')}</span>
+        <ArtistNames artists={track.artists} fallback={available ? undefined : 'Недоступно для запуска'} />
       </span>
-    </button>
+    </div>
     {position !== undefined && <span className="liked-row-album" title={track.album?.name}>{track.album?.name || '—'}</span>}
     <div className="track-actions">
       {actions}
@@ -351,7 +401,7 @@ function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderAction
       <IconButton icon="back" label="Предыдущая обложка" disabled={count < 2} onClick={() => choose(index - 1)} />
       <div className="liked-gallery-caption" aria-live="polite" aria-atomic="true">
         <h3 title={track.name}>{track.name}</h3>
-        <p>{track.artists?.map(artist => artist.name).join(', ') || 'Исполнитель неизвестен'}</p>
+        <p><ArtistNames artists={track.artists} fallback="Исполнитель неизвестен" /></p>
         <p className="liked-gallery-position">{(index + 1).toLocaleString('ru-RU')} / {(total ?? tracks.length).toLocaleString('ru-RU')}</p>
       </div>
       <IconButton icon="forward" label="Следующая обложка" disabled={count < 2 || (hasMore && index === last)} onClick={() => choose(index + 1)} />
@@ -598,7 +648,7 @@ function timecode(ms: number) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
 }
 
-type NowPlaying = { uri: string; name: string; artists: string; cover?: string; duration: number; position: number }
+type NowPlaying = { uri: string; name: string; artists: string; artistCredits?: ArtistCredit[]; cover?: string; duration: number; position: number }
 type PlaybackSnapshot = ReturnType<AtmospherePlayer['getSnapshot']>
 
 function readLastTrack(key?: string): NowPlaying | null {
@@ -618,7 +668,7 @@ function fromPlayback(state: Spotify.PlaybackState, sampledAt: number): NowPlayi
   const track = state.track_window.current_track
   return {
     uri: track.uri, name: track.name, artists: track.artists?.map(artist => artist.name).join(', ') || '',
-    cover: track.album?.images?.[0]?.url, duration: state.duration,
+    artistCredits: track.artists, cover: track.album?.images?.[0]?.url, duration: state.duration,
     position: Math.min(Math.max(0, state.duration - 1), Math.floor(positionAt(state, sampledAt, performance.now()))),
   }
 }
@@ -730,7 +780,7 @@ function PlayerPanel({ engine, snapshot, track, open }: {
         <button className="art-button" onClick={open} aria-label="Открыть проигрыватель" title="Открыть проигрыватель"><Cover src={track?.cover} eager size={64} /></button>
         <div className="metadata">
           {link ? <a href={link} target="_blank" rel="noreferrer" title={track.name}>{track.name}</a> : <strong>Трек не выбран</strong>}
-          {track && <span>{track.artists}</span>}
+          {track && <ArtistNames artists={track.artistCredits} fallback={track.artists} />}
         </div>
       </div>
       <Transport engine={engine} snapshot={snapshot} track={track} />
@@ -757,7 +807,7 @@ function FullPlayer({ engine, snapshot, track, disc, findMusic }: {
     </div>
     <div className="full-metadata">
       <h2>{link ? <a href={link} target="_blank" rel="noreferrer">{track.name}</a> : 'Трек не выбран'}</h2>
-      {track ? <p>{track.artists}</p> : <button onClick={findMusic}>Открыть любимые треки</button>}
+      {track ? <p><ArtistNames artists={track.artistCredits} fallback={track.artists} /></p> : <button onClick={findMusic}>Открыть любимые треки</button>}
     </div>
     <div className="full-timeline">
       <Equalizer active={playing} />
@@ -767,11 +817,191 @@ function FullPlayer({ engine, snapshot, track, disc, findMusic }: {
   </section>
 }
 
+function useArtistCatalog<T>(load: (signal: AbortSignal, next?: string) => Promise<Page<T>>) {
+  const [request, setRequest] = useState<{ next?: string }>({})
+  const [result, setResult] = useState<{ request: typeof request; error?: string }>()
+  const [page, setPage] = useState<Page<T>>()
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal, request.next).then(nextPage => {
+      if (controller.signal.aborted) return
+      setPage(previous => request.next && previous
+        ? { ...nextPage, items: [...previous.items, ...nextPage.items] }
+        : nextPage)
+      setResult({ request })
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setResult({ request, error: errorMessage(failure, 'Не удалось загрузить список.') })
+    })
+    return () => controller.abort()
+  }, [load, request])
+
+  const waiting = result?.request !== request
+  const error = waiting ? undefined : result.error
+  const next = page?.next
+  return {
+    items: page?.items ?? [], total: page?.total, waiting, error,
+    more: next ? () => setRequest({ next }) : undefined,
+    retry: () => setRequest({ ...request }),
+  }
+}
+
+function ArtistCatalogList({ data, empty, more, children }: {
+  data: ReturnType<typeof useArtistCatalog<unknown>>; empty: string; more: string; children?: ReactNode
+}) {
+  return <>
+    {children}
+    <div className="artist-list-status" aria-live="polite">
+      {data.waiting ? <p>Загрузка…</p> : data.error ? <p>{data.error}</p> : !children && <p>{empty}</p>}
+    </div>
+    {data.error && <button className="artist-more" onClick={data.retry}>Повторить</button>}
+    {data.more && !data.error && <button className="artist-more" aria-disabled={data.waiting}
+      onClick={() => { if (!data.waiting) data.more?.() }}>{more}</button>}
+  </>
+}
+
+const artistQueueLimit = 49
+
+function CatalogTracks({ tracks, handlers }: { tracks: Track[]; handlers: TrackHandlers }) {
+  return <ul className="list artist-tracks">{tracks.map((track, index) =>
+    <TrackRow key={track.uri + ':' + index} track={track} handlers={handlers} coverSize={24}
+      following={() => followingTracks(tracks, index).slice(0, artistQueueLimit)} />
+  )}</ul>
+}
+
+function ArtistFacts({ id, data, release }: {
+  id: string; data: ReturnType<typeof useArtistCatalog<Album>>; release?: Album
+}) {
+  const isJxdn = id === '6Y64EaNqpqcZYTgs4c76gF' || id === '6LP3XoLzeYXRGWjTfqEhqZ'
+  const total = data.total ?? (!data.waiting && !data.error && !data.more ? data.items.length : undefined)
+  const showRelease = release && (!isJxdn || release.name.toLowerCase() !== 'tell me about tomorrow')
+  const year = release?.release_date?.slice(0, 4)
+
+  return <section className="artist-facts" aria-labelledby="artist-facts-title">
+    <span className="artist-frame-pixel" aria-hidden="true" />
+    <span className="artist-frame-pixel" aria-hidden="true" />
+    <h3 id="artist-facts-title">Об исполнителе</h3>
+    {isJxdn && <p>Джейден Хосслер записывает поп-панк под именем jxdn. Дебютный альбом <span translate="no">Tell Me About Tomorrow</span> (2021) спродюсировал Трэвис Баркер.</p>}
+    {(total !== undefined || showRelease) && <dl className="artist-facts-list">
+      {total !== undefined && <div><dt>Релизов в каталоге</dt><dd>{total.toLocaleString('ru-RU')}</dd></div>}
+      {showRelease && <div><dt>Из дискографии</dt><dd><span translate="no">{release.name}</span>{year && ` · ${year}`}</dd></div>}
+    </dl>}
+    {!isJxdn && total === undefined && !release && <p role="status">{data.waiting ? 'Загружаем данные…' : 'Сведения об исполнителе недоступны.'}</p>}
+  </section>
+}
+
+function ArtistReleases({ data, releases, api, handlers }: {
+  data: ReturnType<typeof useArtistCatalog<Album>>; releases: Album[]; api: SpotifyApi; handlers: TrackHandlers
+}) {
+  const [albumId, setAlbumId] = useState<string>()
+
+  return <section className="artist-releases" aria-labelledby="artist-releases">
+    <h3 className="artist-section-title" id="artist-releases">Альбомы и синглы</h3>
+    <ArtistCatalogList data={data} empty="Spotify не вернул альбомы и синглы." more="Загрузить ещё релизы">
+      {releases.length ? <ul className="artist-albums">{releases.map(release => {
+        const expanded = albumId === release.id
+        const panelId = `artist-album-${release.id}`
+        return <li key={release.id}>
+          <button type="button" aria-expanded={expanded} aria-controls={expanded ? panelId : undefined}
+            onClick={() => setAlbumId(expanded ? undefined : release.id)}>
+            <Cover src={release.images?.[0]?.url} size={26} />
+            <strong>{release.name}</strong>
+            <small>{release.release_date?.slice(0, 4)}</small>
+            <span className="artist-album-chevron"><Icon name="forward" /></span>
+          </button>
+          {expanded && <div className="artist-album-tracks" id={panelId}>
+            <a href={spotifyLink(release.uri, release.external_urls?.spotify)} target="_blank" rel="noreferrer">Релиз в Spotify ↗</a>
+            <AlbumTracks album={release} api={api} handlers={handlers} />
+          </div>}
+        </li>
+      })}</ul> : null}
+    </ArtistCatalogList>
+  </section>
+}
+
+function AlbumTracks({ album, api, handlers }: { album: Album; api: SpotifyApi; handlers: TrackHandlers }) {
+  const load = useCallback((signal: AbortSignal, next?: string) =>
+    api.request<Page<Track>>(next ?? `albums/${album.id}/tracks?limit=20`, { signal }), [album.id, api])
+  const data = useArtistCatalog(load)
+  const tracks = data.items.filter(Boolean).map(track => ({ ...track, album }))
+  return <ArtistCatalogList data={data} empty="Spotify не вернул треки этого релиза." more="Загрузить ещё треки релиза">
+    {tracks.length ? <CatalogTracks tracks={tracks} handlers={handlers} /> : null}
+  </ArtistCatalogList>
+}
+
+function ArtistProfile({ artist, api, handlers }: {
+  artist: ArtistCredit & { id: string }; api: SpotifyApi; handlers: TrackHandlers
+}) {
+  const [profile, setProfile] = useState<Artist | null>(null)
+  const [profileError, setProfileError] = useState('')
+  const [profileAttempt, retryProfile] = useState(0)
+  const { id, name } = artist
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void api.request<Artist>(`artists/${id}`, { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setProfile(result)
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setProfileError(errorMessage(failure, 'Не удалось загрузить профиль.'))
+    })
+    return () => controller.abort()
+  }, [api, id, profileAttempt])
+
+  const load = useCallback(async (signal: AbortSignal, next?: string) => {
+    const result = next
+      ? await api.request<{ tracks: Page<Track> }>(next, { signal })
+      : await api.search(`artist:"${name.replaceAll('"', '')}"`, signal)
+    return { ...result.tracks, items: result.tracks.items.filter(track =>
+      track?.artists?.some(credit => artistId(credit) === id)) }
+  }, [api, id, name])
+  const data = useArtistCatalog(load)
+  const tracks = Array.from(new Map(data.items.map(track => [track.uri, track])).values())
+  const loadReleases = useCallback((signal: AbortSignal, next?: string) =>
+    api.request<Page<Album>>(next ?? `artists/${id}/albums?include_groups=album,single&limit=10`, { signal }), [api, id])
+  const releaseData = useArtistCatalog(loadReleases)
+  const releases = Array.from(new Map(releaseData.items.filter(Boolean).map(release => [release.id, release])).values())
+  const featuredRelease = releases.find(release => release.name && release.release_date)
+  const firstPlayable = tracks.findIndex(playable)
+  const artistName = profile?.name ?? name
+  const portrait = profile?.images?.[0]?.url
+
+  return <section className="pixel-pane artist-pane" aria-labelledby="artist-title" data-gallery-gesture>
+    <div className="artist-layout">
+      <div className="artist-portrait">
+        <div className="artist-photo" role={portrait ? 'img' : undefined} aria-label={portrait ? `Фото ${artistName}` : undefined}>
+          <Cover src={portrait} size={112} eager portrait />
+        </div>
+      </div>
+      <div className="artist-summary">
+        <header className="artist-intro">
+          <h2 id="artist-title" translate="no">{artistName}</h2>
+          <button className="artist-play clipped" disabled={!handlers.canPlay || firstPlayable < 0}
+            onClick={() => handlers.play({ uri: tracks[firstPlayable].uri, following: followingTracks(tracks, firstPlayable).slice(0, artistQueueLimit) })}>
+            <Icon name="play" /> Слушать
+          </button>
+          {profileError && <div className="notice" role="status"><p>{profileError}</p>
+            <button onClick={() => { setProfileError(''); retryProfile(value => value + 1) }}>Повторить</button>
+          </div>}
+        </header>
+        <ArtistFacts id={id} data={releaseData} release={featuredRelease} />
+      </div>
+      <section className="artist-catalog" aria-labelledby="artist-tracks">
+        <h3 className="artist-section-title" id="artist-tracks">Треки</h3>
+        <ArtistCatalogList data={data} empty="Совпадений в каталоге нет. Треки можно открыть в альбомах." more="Загрузить ещё треки">
+          {tracks.length ? <CatalogTracks tracks={tracks} handlers={handlers} /> : null}
+        </ArtistCatalogList>
+      </section>
+      <ArtistReleases data={releaseData} releases={releases} api={api} handlers={handlers} />
+    </div>
+  </section>
+}
+
 const screens = [
   { id: 'liked', title: 'Любимые треки', icon: 'heart' },
   { id: 'player', title: 'Проигрыватель', icon: 'player' },
   { id: 'playlists', title: 'Плейлисты', icon: 'playlists' },
   { id: 'search', title: 'Поиск по Spotify', icon: 'search' },
+  { id: 'artists', title: 'Исполнители', icon: 'artist' },
 ] as const
 type Screen = (typeof screens)[number]['id']
 
@@ -792,6 +1022,10 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
   const remainingDiscs = useRef(playerDiscs)
   const [epoch, setEpoch] = useState(0)
   const [selected, select] = useState<Playlist | null>(null)
+  const [artist, setArtist] = useState<(ArtistCredit & { id: string }) | null>(null)
+  const [artistOrigin, setArtistOrigin] = useState<Screen>('liked')
+  const artistHeading = useRef<HTMLDivElement>(null)
+  const artistFocusRequested = useRef(false)
   const [libraryRevision, setLibraryRevision] = useState(0)
   const refreshLibrary = () => setLibraryRevision(value => value + 1)
   const settings = useRef<HTMLDialogElement>(null)
@@ -813,6 +1047,20 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
     setScreen(next)
     setEpoch(value => value + 1)
   }, [screen, disc])
+
+  function openArtist(credit: ArtistCredit & { id: string }) {
+    if (screen !== 'artists') setArtistOrigin(screen)
+    artistFocusRequested.current = true
+    setArtist(credit)
+    navigate('artists')
+  }
+
+  useEffect(() => {
+    if (screen === 'artists' && artistFocusRequested.current) {
+      artistFocusRequested.current = false
+      artistHeading.current?.focus()
+    }
+  }, [screen, artist])
 
   useEffect(() => {
     if (!full) return
@@ -861,7 +1109,7 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
     playing: Boolean(live && !live.paused && !live.loading),
   }
 
-  return <div className="pixel-app" data-full={full}
+  return <OpenArtist.Provider value={openArtist}><div className="pixel-app" data-full={full}
     style={full && accent ? { '--cover-color': accent } as CSSProperties : undefined}>
     <div className="pixel-shell" inert={intro}>
       <a className="skip" href="#main-content">К содержимому</a>
@@ -899,6 +1147,16 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
         <Activity mode={screen === 'search' ? 'visible' : 'hidden'}>
           <Search api={api} handlers={handlers} onSaved={refreshLibrary} />
         </Activity>
+        {screen === 'artists' && <>
+          <div ref={artistHeading} tabIndex={-1}>
+            {artist
+              ? <div className="artist-nav"><button onClick={() => navigate(artistOrigin)}>← Назад</button></div>
+              : <ScreenTitle icon="artist" name="Исполнители" />}
+          </div>
+          {artist
+            ? <ArtistProfile key={artist.id} artist={artist} api={api} handlers={handlers} />
+            : <section className="pixel-pane artist-pane"><p>Нажми на имя исполнителя под треком, чтобы открыть его профиль.</p></section>}
+        </>}
       </main>
       {!full && <PlayerPanel engine={engine} snapshot={snapshot} track={track} open={() => navigate('player')} />}
       <dialog className="pixel-settings" ref={settings} aria-labelledby="settings-title">
@@ -918,7 +1176,7 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
     </div>
     <PixelSweep epoch={epoch} />
     {intro && <Intro dismiss={endIntro} />}
-  </div>
+  </div></OpenArtist.Provider>
 }
 
 function Privacy() {

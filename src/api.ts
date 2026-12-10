@@ -7,7 +7,7 @@ export type Image = { url: string }
 export type Track = {
   id: string | null; uri: string; name: string; type: string
   artists?: { name: string }[]
-  album?: { images?: Image[] }
+  album?: { name?: string; images?: Image[] }
   external_urls?: { spotify?: string }
   is_playable?: boolean
   is_local?: boolean

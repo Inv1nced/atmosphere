@@ -1,10 +1,12 @@
 import { Activity, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type TouchEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beginLogin, SpotifyError, SpotifySession } from './auth'
-import { canSaveTrack, followingTracks, playable, searchPageSize, SpotifyApi, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type SavedTrack, type Track } from './api'
+import { canSaveTrack, followingTracks, playable, searchPageSize, SpotifyApi, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type Track } from './api'
 import { AtmospherePlayer, canCommand, errorMessage, positionAt } from './player'
 import { useCoverAccent } from './cover-accent'
+import { libraryAccessMessage, useLikedLibrary } from './liked-library'
 import { Equalizer, Icon, Intro, PixelSweep, type IconName } from './pixel'
+import coverSwitchSound from './cover-switch.mp3'
 import '@fontsource/press-start-2p/latin-400.css'
 import '@fontsource/press-start-2p/cyrillic-400.css'
 import '@fontsource/ibm-plex-mono/latin-400.css'
@@ -12,6 +14,7 @@ import '@fontsource/ibm-plex-mono/cyrillic-400.css'
 import '@fontsource-variable/pixelify-sans'
 import './styles.css'
 import './pixel.css'
+import './liked-gallery.css'
 
 function spotifyLink(uri: string, url?: string) {
   try {
@@ -60,7 +63,7 @@ function IconButton({ icon, label, onClick, disabled, active, className = '', ch
   </button>
 }
 
-function usePage<T>(path: string, api: SpotifyApi, denied?: string, revision = 0) {
+function usePage<T>(path: string, api: SpotifyApi, denied?: string) {
   const [current, setCurrent] = useState(path)
   const [stack, setStack] = useState<string[]>([])
   const [page, setPage] = useState<Page<T> | null>(null)
@@ -81,7 +84,7 @@ function usePage<T>(path: string, api: SpotifyApi, denied?: string, revision = 0
       }
     })
     return () => controller.abort()
-  }, [api, attempt, current, denied, revision])
+  }, [api, attempt, current, denied])
 
   function navigate(url: string) {
     setCurrent(url)
@@ -125,8 +128,9 @@ function PlaylistGrid({ api, select }: { api: SpotifyApi; select: (playlist: Pla
 
 type TrackHandlers = { canPlay: boolean; play: (selection: PlaySelection) => void; currentUri?: string; playing: boolean }
 
-function TrackRow({ track, handlers, playlist, following, blocked = false, actions }: {
-  track: Track; handlers: TrackHandlers; playlist?: PlaySelection['playlist']; following?: string[]; blocked?: boolean; actions?: ReactNode
+function TrackRow({ track, handlers, playlist, following, blocked = false, actions, position }: {
+  track: Track; handlers: TrackHandlers; playlist?: PlaySelection['playlist']; following?: string[] | (() => string[])
+  blocked?: boolean; actions?: ReactNode; position?: number
 }) {
   const link = spotifyLink(track.uri, track.external_urls?.spotify)
   const available = !blocked && playable(track)
@@ -134,14 +138,18 @@ function TrackRow({ track, handlers, playlist, following, blocked = false, actio
   return <li className="track-row" data-current={current}>
     <button className="row-play" disabled={!handlers.canPlay || !available} aria-label={`Включить: ${track.name}`}
       title={available ? undefined : 'Трек недоступен для запуска'}
-      onClick={() => handlers.play({ uri: track.uri, playlist, following })}>
-      <span className="row-indicator"><Icon name={current && handlers.playing ? 'player' : 'play'} /></span>
+      onClick={() => handlers.play({ uri: track.uri, playlist, following: typeof following === 'function' ? following() : following })}>
+      <span className="row-indicator" aria-hidden="true">
+        {position !== undefined && <span className="liked-row-number">{position.toLocaleString('ru-RU')}</span>}
+        <Icon name={current && handlers.playing ? 'player' : 'play'} />
+      </span>
       <Cover src={track.album?.images?.[0]?.url} size={64} />
       <span className="metadata">
         <strong>{track.name}</strong>
         <span>{track.artists?.map(artist => artist.name).join(', ') || (available ? '' : 'Недоступно для запуска')}</span>
       </span>
     </button>
+    {position !== undefined && <span className="liked-row-album" title={track.album?.name}>{track.album?.name || '—'}</span>}
     <div className="track-actions">
       {actions}
       {typeof track.duration_ms === 'number' && <span className="track-duration">{timecode(track.duration_ms)}</span>}
@@ -174,22 +182,205 @@ function PlaylistTracks({ api, playlist, handlers }: { api: SpotifyApi; playlist
   </>
 }
 
-const libraryAccessMessage = 'Spotify не дал доступ к медиатеке. Выйди из Atmosphere, войди снова и разреши доступ к сохранённым трекам.'
+const gallerySoundKey = 'atmosphere.gallery-sound'
+const galleryRadius = 2
 
-function LikedTracks({ api, handlers, revision, onSaved }: {
-  api: SpotifyApi; handlers: TrackHandlers; revision: number; onSaved: () => void
+function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderActions }: {
+  tracks: Track[]; handlers: TrackHandlers; total?: number; hasMore: boolean; loadMore: () => void
+  renderActions: (track: Track) => ReactNode
 }) {
-  const data = usePage<SavedTrack>('me/tracks?limit=20', api, libraryAccessMessage, revision)
-  const tracks = (data.page?.items ?? []).flatMap(entry => entry?.track ? [entry.track] : [])
+  const [selection, select] = useState<{ uri: string; index: number }>()
+  const [sound, setSound] = useState(() => {
+    try { return localStorage.getItem(gallerySoundKey) !== 'off' } catch { return true }
+  })
+  const stage = useRef<HTMLDivElement>(null)
+  const audio = useRef<HTMLAudioElement>(null)
+  const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null)
+  const dragged = useRef(false)
+  const wheel = useRef({ sum: 0, last: 0, switched: -Infinity })
+  const match = selection ? tracks.findIndex(track => track.uri === selection.uri) : -1
+  const count = tracks.length
+  const last = count - 1
+  const index = match >= 0 ? match : Math.min(selection?.index ?? 0, last)
+
+  useEffect(() => {
+    if (hasMore && index >= last - galleryRadius - 1) loadMore()
+  }, [hasMore, index, last, loadMore])
+
+  const choose = useCallback((next: number) => {
+    if (hasMore && next >= count) return
+    if (count < 2) return
+    const target = (next + count) % count
+    if (target === index) return
+    select({ uri: tracks[target].uri, index: target })
+    if (sound && audio.current) {
+      audio.current.volume = 0.72
+      audio.current.currentTime = 0
+      void audio.current.play().catch(() => { /* Sound is optional if the browser blocks it. */ })
+    }
+  }, [count, hasMore, index, sound, tracks])
+
+  useEffect(() => {
+    const element = stage.current
+    if (!element) return
+    function scroll(event: WheelEvent) {
+      if (event.ctrlKey || event.metaKey) return
+      const state = wheel.current
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+      const now = performance.now()
+      const direction = Math.sign(delta)
+      const next = index + direction
+      if (now - state.last > 160 || Math.sign(state.sum) !== direction) state.sum = 0
+      state.last = now
+      if (!direction || count < 2) return
+      event.preventDefault()
+      state.sum += delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 80 : 1)
+      if (Math.abs(state.sum) < 28 || now - state.switched < 165) return
+      state.sum = 0
+      state.switched = now
+      choose(next)
+    }
+    element.addEventListener('wheel', scroll, { passive: false })
+    return () => element.removeEventListener('wheel', scroll)
+  }, [choose, count, index])
+
+  if (index < 0) return null
+  const track = tracks[index]
+  const left = Math.min(galleryRadius, Math.floor((count - 1) / 2))
+  const right = Math.min(galleryRadius, hasMore ? last - index : Math.ceil((count - 1) / 2))
+  const canPlay = handlers.canPlay && playable(track)
+  const link = spotifyLink(track.uri, track.external_urls?.spotify)
+
+  return <section className="liked-gallery" aria-label="Галерея обложек"
+    onKeyDown={event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      const direction = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
+      if (!direction) return
+      if (event.target instanceof Element && event.target.closest('.liked-tile')) {
+        const nextTile = stage.current?.querySelector<HTMLButtonElement>(`[data-slot="${direction}"]`)
+        nextTile?.focus({ preventScroll: true })
+      }
+      event.preventDefault()
+      choose(index + direction)
+    }}>
+    <audio ref={audio} src={coverSwitchSound} preload="auto" aria-hidden="true" />
+    <div ref={stage} className="liked-stage" data-gallery-gesture
+      onPointerDown={event => {
+        if (!event.isPrimary || event.button !== 0) return
+        dragged.current = false
+        drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      }}
+      onPointerMove={event => {
+        const start = drag.current
+        if (!start || start.id !== event.pointerId || start.moved) return
+        const dx = Math.abs(event.clientX - start.x)
+        const dy = Math.abs(event.clientY - start.y)
+        if (dx < 12 || dx < dy * 1.3) return
+        start.moved = true
+        dragged.current = true
+        event.currentTarget.setPointerCapture(event.pointerId)
+      }}
+      onPointerUp={event => {
+        const start = drag.current
+        if (!start || start.id !== event.pointerId) return
+        drag.current = null
+        const dx = event.clientX - start.x
+        const dy = event.clientY - start.y
+        if (Math.abs(dx) >= 38 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+          dragged.current = true
+          choose(index + (dx < 0 ? 1 : -1))
+        }
+      }}
+      onPointerLeave={() => { if (!drag.current?.moved) drag.current = null }}
+      onPointerCancel={() => { drag.current = null }}
+      onClickCapture={event => {
+        if (dragged.current && event.detail > 0) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }}>
+      {Array.from({ length: left + right + 1 }, (_, position) => {
+        const distance = position - left
+        const itemIndex = (index + distance + count) % count
+        const item = tracks[itemIndex]
+        const active = distance === 0
+        const title = active ? `Включить: ${item.name}` : `Выбрать: ${item.name}`
+        return <button key={item.uri + ':' + itemIndex} className="liked-tile" type="button" draggable={false}
+          data-slot={distance} aria-label={title} aria-current={active ? 'true' : undefined}
+          aria-disabled={active && !canPlay ? true : undefined}
+          title={active && !canPlay ? 'Трек пока недоступен для запуска' : title}
+          onDragStart={event => event.preventDefault()}
+          onClick={() => {
+            if (!active) choose(itemIndex)
+            else if (canPlay) handlers.play({ uri: item.uri, following: followingTracks(tracks, index).slice(0, 19) })
+          }}>
+          <Cover src={item.album?.images?.[0]?.url} eager size={96} />
+          {active && <span className="liked-tile-signal"><Icon name={handlers.playing && item.uri === handlers.currentUri ? 'player' : 'play'} /></span>}
+        </button>
+      })}
+    </div>
+    <div className="liked-gallery-deck">
+      <IconButton icon="back" label="Предыдущая обложка" disabled={count < 2} onClick={() => choose(index - 1)} />
+      <div className="liked-gallery-caption" aria-live="polite" aria-atomic="true">
+        <h3 title={track.name}>{track.name}</h3>
+        <p>{track.artists?.map(artist => artist.name).join(', ') || 'Исполнитель неизвестен'}</p>
+        <p className="liked-gallery-position">{(index + 1).toLocaleString('ru-RU')} / {(total ?? tracks.length).toLocaleString('ru-RU')}</p>
+      </div>
+      <IconButton icon="forward" label="Следующая обложка" disabled={count < 2 || (hasMore && index === last)} onClick={() => choose(index + 1)} />
+    </div>
+    <div className="liked-gallery-actions">
+      <IconButton icon="volume" label="Звук переключения обложек" active={sound}
+        onClick={() => {
+          const next = !sound
+          setSound(next)
+          try { localStorage.setItem(gallerySoundKey, next ? 'on' : 'off') } catch { /* Use the session setting. */ }
+        }} />
+      {renderActions(track)}
+      {link && <a className="icon-button track-link" href={link} target="_blank" rel="noreferrer"
+        title="Открыть в Spotify" aria-label={`Открыть в Spotify: ${track.name}`}><Icon name="more" /></a>}
+    </div>
+  </section>
+}
+
+function LikedTracks({ api, handlers, revision }: {
+  api: SpotifyApi; handlers: TrackHandlers; revision: number
+}) {
   const [pending, setPending] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
+  const [list, setList] = useState(false)
+  const pane = useRef<HTMLDivElement>(null)
+  const sentinel = useRef<HTMLDivElement>(null)
+  const scrollPosition = useRef(0)
+  const { tracks, total, loading, error, hasMore, loadMore, removeLoaded, retry } = useLikedLibrary(api, revision, pending !== null)
+
+  useEffect(() => {
+    const target = sentinel.current
+    const root = pane.current
+    if (!list || !hasMore || loading || error || !target || !root) return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) loadMore()
+    }, { root, rootMargin: '0px 0px 220px' })
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [list, hasMore, loading, error, loadMore])
+
+  useEffect(() => {
+    if (!tracks.length && hasMore && !loading && !error) loadMore()
+  }, [tracks.length, hasMore, loading, error, loadMore])
+
+  function toggleList() {
+    const element = pane.current
+    if (element && list) scrollPosition.current = element.scrollTop
+    setList(!list)
+    requestAnimationFrame(() => { if (element) element.scrollTop = list ? 0 : scrollPosition.current })
+  }
 
   async function remove(track: Track) {
     setPending(track.uri)
     setNotice('')
     try {
       await api.removeTrack(track.uri)
-      onSaved()
+      removeLoaded(track.uri)
     } catch (failure) {
       setNotice(errorMessage(failure, 'Не удалось убрать трек из любимых.'))
     } finally {
@@ -197,16 +388,36 @@ function LikedTracks({ api, handlers, revision, onSaved }: {
     }
   }
 
+  const removeAction = (track: Track) => canSaveTrack(track) && <IconButton icon="heart"
+    className="heart-button" label={`Убрать из любимых: ${track.name}`} active disabled={pending !== null}
+    onClick={() => { void remove(track) }} />
+
   return <>
-    <ScreenTitle name="Любимые треки" icon="heart" detail={typeof data.page?.total === 'number' ? trackCount(data.page.total) : undefined} />
-    <div className="pixel-pane liked-pane">
+    <ScreenTitle name="Любимые треки" icon="heart" detail={total === undefined ? undefined : trackCount(total)}
+      action={tracks.length > 0 && <button className="liked-view-switch" type="button" aria-pressed={list} onClick={toggleList}>
+        <Icon name="playlists" /> Список
+      </button>} />
+    <div ref={pane} className="pixel-pane liked-pane">
       {notice && <p role="alert" className="notice">{notice}</p>}
-      <PageState data={data} empty="Здесь появятся треки, которые ты сохранишь из поиска или в Spotify.">
-        <ul className="list">{tracks.map((track, index) => <TrackRow key={track.uri + index} track={track}
-          handlers={handlers} following={followingTracks(tracks, index)} actions={canSaveTrack(track) && <IconButton icon="heart"
-            className="heart-button" label={`Убрать из любимых: ${track.name}`} active disabled={pending !== null}
-            onClick={() => { void remove(track) }} />} />)}</ul>
-      </PageState>
+      {tracks.length > 0 && <>
+        <Activity mode={list ? 'hidden' : 'visible'}>
+          <LikedGallery tracks={tracks} handlers={handlers} total={total} hasMore={hasMore} loadMore={loadMore}
+            renderActions={removeAction} />
+        </Activity>
+        {list && <>
+          <div className="liked-list-header" aria-hidden="true">
+            <span>#</span><span>Трек</span><span>Альбом</span><span>Время</span>
+          </div>
+          <ul className="list liked-list" aria-label="Любимые треки">
+            {tracks.map((track, index) => <TrackRow key={track.uri} track={track} position={index + 1} handlers={handlers}
+              following={() => followingTracks(tracks, index).slice(0, 19)} actions={removeAction(track)} />)}
+          </ul>
+          <div ref={sentinel} aria-hidden="true" />
+        </>}
+      </>}
+      {loading && <p className="liked-load-status" role="status">{tracks.length ? 'Подгружаем треки…' : 'Загружаем любимые треки…'}</p>}
+      {error && <div className="notice liked-load-status" role="status"><p>{error}</p><button onClick={retry}>Повторить</button></div>}
+      {!tracks.length && !loading && !error && !hasMore && <p>Здесь появятся треки, которые ты сохранишь из поиска или в Spotify.</p>}
     </div>
   </>
 }
@@ -216,10 +427,10 @@ function trackCount(total: number) {
   return `${total.toLocaleString('ru-RU')} ${forms[new Intl.PluralRules('ru-RU').select(total)]}`
 }
 
-function ScreenTitle({ name, icon, detail, id }: { name: string; icon: IconName; detail?: string; id?: string }) {
+function ScreenTitle({ name, icon, detail, id, action }: { name: string; icon: IconName; detail?: string; id?: string; action?: ReactNode }) {
   return <header className="pixel-heading" data-library={icon === 'heart'}>
     <h2 id={id}><Icon name={icon} />{name}</h2>
-    {detail && <div className="screen-detail"><span>{detail}</span></div>}
+    {(detail || action) && <div className="screen-detail">{detail && <span>{detail}</span>}{action}</div>}
   </header>
 }
 
@@ -585,7 +796,7 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
 
   function handleTouchStart(event: TouchEvent<HTMLElement>) {
     const point = event.touches[0]
-    touchStart.current = event.touches.length === 1 && !(event.target instanceof Element && event.target.closest('input'))
+    touchStart.current = event.touches.length === 1 && !(event.target instanceof Element && event.target.closest('input, [data-gallery-gesture]'))
       ? { x: point.clientX, y: point.clientY } : null
   }
 
@@ -631,7 +842,7 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
       <main className="pixel-workspace" id="main-content" tabIndex={-1}
         onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} onTouchCancel={() => { touchStart.current = null }}>
         <Activity mode={screen === 'liked' ? 'visible' : 'hidden'}>
-          <LikedTracks api={api} handlers={handlers} revision={libraryRevision} onSaved={refreshLibrary} />
+          <LikedTracks api={api} handlers={handlers} revision={libraryRevision} />
         </Activity>
         {full && <FullPlayer engine={engine} snapshot={snapshot} track={track} findMusic={() => navigate('liked')} />}
         {screen === 'playlists' && <>

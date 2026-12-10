@@ -740,15 +740,19 @@ function PlayerPanel({ engine, snapshot, track, open }: {
   </footer>
 }
 
-function FullPlayer({ engine, snapshot, track, findMusic }: {
-  engine: AtmospherePlayer; snapshot: PlaybackSnapshot; track: NowPlaying | null; findMusic: () => void
+const playerDiscs = Object.values(import.meta.glob<string>('./discs/*.webp', {
+  eager: true, import: 'default', query: '?url&no-inline',
+}))
+
+function FullPlayer({ engine, snapshot, track, disc, findMusic }: {
+  engine: AtmospherePlayer; snapshot: PlaybackSnapshot; track: NowPlaying | null; disc: string; findMusic: () => void
 }) {
   const link = track && spotifyLink(track.uri)
   const playing = Boolean(snapshot.state && !snapshot.state.paused && !snapshot.state.loading)
   return <section className="full-player" aria-label="Проигрыватель">
     <PlaybackNotice snapshot={snapshot} engine={engine} />
     <div className="full-art">
-      <div className="vinyl" data-active={playing} aria-hidden="true" />
+      <img className="vinyl" src={disc} alt="" data-active={playing} width={88} height={88} />
       <div className="full-cover"><Cover src={track?.cover} eager size={96} /></div>
     </div>
     <div className="full-metadata">
@@ -784,6 +788,8 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
   const endIntro = useCallback(() => setIntro(false), [])
   const [screen, setScreen] = useState<Screen>('liked')
   const [previousScreen, setPreviousScreen] = useState<Screen>('liked')
+  const [disc, setDisc] = useState('')
+  const remainingDiscs = useRef(playerDiscs)
   const [epoch, setEpoch] = useState(0)
   const [selected, select] = useState<Playlist | null>(null)
   const [libraryRevision, setLibraryRevision] = useState(0)
@@ -796,10 +802,17 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
 
   const navigate = useCallback((next: Screen) => {
     if (screen === next) return
-    if (next === 'player') setPreviousScreen(screen)
+    if (next === 'player') {
+      setPreviousScreen(screen)
+      const available = remainingDiscs.current.length ? remainingDiscs.current : playerDiscs
+      const candidates = available.filter(asset => asset !== disc)
+      const nextDisc = candidates[Math.floor(Math.random() * candidates.length)]
+      remainingDiscs.current = available.filter(asset => asset !== nextDisc)
+      setDisc(nextDisc)
+    }
     setScreen(next)
     setEpoch(value => value + 1)
-  }, [screen])
+  }, [screen, disc])
 
   useEffect(() => {
     if (!full) return
@@ -873,7 +886,7 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
         <Activity mode={screen === 'liked' ? 'visible' : 'hidden'}>
           <LikedTracks api={api} handlers={handlers} revision={libraryRevision} />
         </Activity>
-        {full && <FullPlayer engine={engine} snapshot={snapshot} track={track} findMusic={() => navigate('liked')} />}
+        {full && <FullPlayer engine={engine} snapshot={snapshot} track={track} disc={disc} findMusic={() => navigate('liked')} />}
         {screen === 'playlists' && <>
           <ScreenTitle icon="playlists" name="Плейлисты" />
           <div className="pixel-pane clipped">

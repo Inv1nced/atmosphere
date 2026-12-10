@@ -1,4 +1,4 @@
-import { Activity, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type TouchEvent } from 'react'
+import { Activity, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type TouchEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beginLogin, SpotifyError, SpotifySession } from './auth'
 import { canSaveTrack, followingTracks, playable, searchPageSize, SpotifyApi, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type Track } from './api'
@@ -126,7 +126,10 @@ function PlaylistGrid({ api, select }: { api: SpotifyApi; select: (playlist: Pla
   </PageState>
 }
 
-type TrackHandlers = { canPlay: boolean; play: (selection: PlaySelection) => void; currentUri?: string; playing: boolean }
+type TrackHandlers = {
+  canPlay: boolean; play: (selection: PlaySelection, options?: { activate?: boolean }) => void
+  preparePlayback: () => void; currentUri?: string; playing: boolean
+}
 
 function TrackRow({ track, handlers, playlist, following, blocked = false, actions, position }: {
   track: Track; handlers: TrackHandlers; playlist?: PlaySelection['playlist']; following?: string[] | (() => string[])
@@ -184,6 +187,7 @@ function PlaylistTracks({ api, playlist, handlers }: { api: SpotifyApi; playlist
 
 const gallerySoundKey = 'atmosphere.gallery-sound'
 const galleryRadius = 2
+const galleryPlayDelay = 500
 
 function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderActions }: {
   tracks: Track[]; handlers: TrackHandlers; total?: number; hasMore: boolean; loadMore: () => void
@@ -195,6 +199,7 @@ function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderAction
   })
   const stage = useRef<HTMLDivElement>(null)
   const audio = useRef<HTMLAudioElement>(null)
+  const pendingPlay = useRef<{ uri: string; due: number } | null>(null)
   const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null)
   const dragged = useRef(false)
   const wheel = useRef({ sum: 0, last: 0, switched: -Infinity })
@@ -202,23 +207,44 @@ function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderAction
   const count = tracks.length
   const last = count - 1
   const index = match >= 0 ? match : Math.min(selection?.index ?? 0, last)
+  const track = tracks[index]
+  const { canPlay: playerReady, preparePlayback } = handlers
 
   useEffect(() => {
     if (hasMore && index >= last - galleryRadius - 1) loadMore()
   }, [hasMore, index, last, loadMore])
+
+  const playSelected = useEffectEvent((request: NonNullable<typeof pendingPlay.current>) => {
+    if (pendingPlay.current !== request || !handlers.canPlay) return
+    pendingPlay.current = null
+    if (!playable(track) || track.uri !== request.uri || (handlers.currentUri === track.uri && handlers.playing)) return
+    handlers.play({ uri: track.uri, following: followingTracks(tracks, index).slice(0, 19) }, { activate: false })
+  })
+
+  useEffect(() => () => { pendingPlay.current = null }, [])
+
+  useEffect(() => {
+    const request = pendingPlay.current
+    if (!request || !playerReady || selection?.uri !== request.uri) return
+    const timer = window.setTimeout(() => playSelected(request), Math.max(0, request.due - performance.now()))
+    return () => window.clearTimeout(timer)
+  }, [playerReady, selection])
 
   const choose = useCallback((next: number) => {
     if (hasMore && next >= count) return
     if (count < 2) return
     const target = (next + count) % count
     if (target === index) return
-    select({ uri: tracks[target].uri, index: target })
+    const nextTrack = tracks[target]
+    pendingPlay.current = playable(nextTrack) ? { uri: nextTrack.uri, due: performance.now() + galleryPlayDelay } : null
+    if (pendingPlay.current) preparePlayback()
+    select({ uri: nextTrack.uri, index: target })
     if (sound && audio.current) {
       audio.current.volume = 0.72
       audio.current.currentTime = 0
       void audio.current.play().catch(() => { /* Sound is optional if the browser blocks it. */ })
     }
-  }, [count, hasMore, index, sound, tracks])
+  }, [count, hasMore, index, preparePlayback, sound, tracks])
 
   useEffect(() => {
     const element = stage.current
@@ -245,7 +271,6 @@ function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderAction
   }, [choose, count, index])
 
   if (index < 0) return null
-  const track = tracks[index]
   const left = Math.min(galleryRadius, Math.floor((count - 1) / 2))
   const right = Math.min(galleryRadius, hasMore ? last - index : Math.ceil((count - 1) / 2))
   const canPlay = handlers.canPlay && playable(track)
@@ -312,7 +337,10 @@ function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderAction
           onDragStart={event => event.preventDefault()}
           onClick={() => {
             if (!active) choose(itemIndex)
-            else if (canPlay) handlers.play({ uri: item.uri, following: followingTracks(tracks, index).slice(0, 19) })
+            else if (canPlay) {
+              pendingPlay.current = null
+              handlers.play({ uri: item.uri, following: followingTracks(tracks, index).slice(0, 19) })
+            }
           }}>
           <Cover src={item.album?.images?.[0]?.url} eager size={96} />
           {active && <span className="liked-tile-signal"><Icon name={handlers.playing && item.uri === handlers.currentUri ? 'player' : 'play'} /></span>}
@@ -814,7 +842,8 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
 
   const handlers: TrackHandlers = {
     canPlay: snapshot.status === 'ready' && !snapshot.busy,
-    play: selection => { void engine.play(selection) },
+    play: (selection, options) => { void engine.play(selection, options) },
+    preparePlayback: engine.preparePlayback,
     currentUri: track?.uri,
     playing: Boolean(live && !live.paused && !live.loading),
   }

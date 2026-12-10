@@ -302,8 +302,13 @@ export class AtmospherePlayer {
     }
   }
 
-  play = (selection: PlaySelection) => this.run(async (player, deviceId, signal) => {
-    await player.activateElement()
+  preparePlayback = () => {
+    if (navigator.userActivation?.isActive === false) return
+    void this.player?.activateElement().catch(() => { /* An explicit play action can activate the SDK again. */ })
+  }
+
+  play = (selection: PlaySelection, { activate = true }: { activate?: boolean } = {}) => this.run(async (player, deviceId, signal) => {
+    if (activate) await player.activateElement()
     signal.throwIfAborted()
     try {
       await this.api.start(deviceId, selection, signal)

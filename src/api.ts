@@ -57,8 +57,13 @@ export type PlaySelection = {
   positionMs?: number
 }
 
-export function followingTracks(tracks: (Track | null)[], index: number) {
-  return [...tracks.slice(index + 1), ...tracks.slice(0, index)].filter(playable).map(track => track.uri)
+export function followingTracks(tracks: (Track | null)[], index: number, limit = tracks.length) {
+  const following: string[] = []
+  for (let offset = 1; offset < tracks.length && following.length < limit; offset++) {
+    const track = tracks[(index + offset) % tracks.length]
+    if (playable(track)) following.push(track.uri)
+  }
+  return following
 }
 
 export function playbackRequest(deviceId: string, selection: PlaySelection): [string, RequestInit] {

@@ -1,4 +1,4 @@
-import { type PlaySelection, type SpotifyApi } from './api'
+import { type PlaySelection, type Track, type SpotifyApi } from './api'
 import { SpotifyError, type SpotifySession } from './auth'
 
 let loadingSdk: Promise<typeof Spotify> | undefined
@@ -86,6 +86,7 @@ function delay(ms: number, signal: AbortSignal) {
 type Status = 'connecting' | 'ready' | 'offline' | 'error'
 type Snapshot = {
   status: Status; error: string; busy: boolean; state: Playback | null
+  pending?: Track; pendingUri?: string;
   sampledAt: number; volume: number; events: { at: number; text: string }[]
 }
 
@@ -99,8 +100,13 @@ export class AtmospherePlayer {
   private poll?: number
   private readyTimeout?: number
   private revision = 0
+  private queued?: { selection: PlaySelection; activation: Promise<boolean>; finish: (ok: boolean) => void }
+  private skips: ('next' | 'previous')[] = []
+  private confirming?: AbortController
 
   constructor(private readonly api: SpotifyApi, private readonly session: SpotifySession) {}
+
+  canSelect = () => Boolean(this.player && (this.available || this.snapshot.status === 'connecting'))
 
   getSnapshot = () => this.snapshot
 
@@ -141,6 +147,7 @@ export class AtmospherePlayer {
         },
       })
       this.player = player
+      this.update({})
       player.addListener('ready', ({ device_id }) => {
         if (signal.aborted || this.deviceId === device_id) return
         window.clearTimeout(this.readyTimeout)
@@ -189,7 +196,11 @@ export class AtmospherePlayer {
   }
 
   stop = () => {
+    this.queued?.finish(false)
+    this.queued = undefined
+    this.skips = []
     this.lifecycle?.abort()
+    this.snapshot = { ...this.snapshot, pending: undefined, pendingUri: undefined }
     this.lifecycle = undefined
     window.clearTimeout(this.poll)
     window.clearTimeout(this.readyTimeout)
@@ -213,7 +224,12 @@ export class AtmospherePlayer {
   private fail(error: string, event: string) {
     window.clearTimeout(this.readyTimeout)
     window.clearTimeout(this.poll)
-    this.update({ status: 'error', error, state: null }, event)
+    this.available = false
+    this.queued?.finish(false)
+    this.queued = undefined
+    this.skips = []
+    this.confirming?.abort()
+    this.update({ status: 'error', error, state: null, pending: undefined, pendingUri: undefined }, event)
   }
 
   private async verifiedDevice(deviceId: string, signal: AbortSignal) {
@@ -233,6 +249,11 @@ export class AtmospherePlayer {
       this.available = true
       this.update({ status: 'ready', error: '' }, 'Устройство доступно в Spotify Connect')
       this.schedulePoll(signal)
+      const queued = this.queued
+      if (queued && !this.snapshot.busy) {
+        this.queued = undefined
+        void this.start(queued.selection, queued.activation).then(queued.finish)
+      }
     } catch (error) {
       if (!signal.aborted && this.deviceId === deviceId) {
         this.fail(errorMessage(error, 'Не удалось проверить устройство.'), 'Устройство не подтверждено')
@@ -250,6 +271,15 @@ export class AtmospherePlayer {
     const state = await player.getCurrentState()
     signal.throwIfAborted()
     if (revision === this.revision && this.deviceId) this.applyState(state)
+  }
+
+  refresh = () => {
+    if (document.hidden || !navigator.onLine) return
+    if (this.snapshot.status === 'error' || this.snapshot.status === 'offline') {
+      void this.connect()
+    } else if (this.player && this.lifecycle && this.available) {
+      void this.sample(this.player, this.lifecycle.signal).catch(() => {})
+    }
   }
 
   private schedulePoll(signal: AbortSignal) {
@@ -272,53 +302,98 @@ export class AtmospherePlayer {
     player: Spotify.Player, signal: AbortSignal, predicate: (state: Playback | null) => boolean,
     schedule = commandConfirmation,
   ) {
-    for (const wait of schedule) {
-      signal.throwIfAborted()
-      if (wait) await delay(wait, signal)
-      if (predicate(this.snapshot.state)) return
-      await this.sample(player, signal)
-      if (predicate(this.snapshot.state)) return
+    if (!this.available || this.queued || predicate(this.snapshot.state)) return
+    // SDK events can confirm immediately, including while getCurrentState is still pending.
+    const done = new AbortController()
+    this.confirming = done
+    const active = AbortSignal.any([signal, done.signal])
+    const unsubscribe = this.subscribe(() => {
+      if (predicate(this.snapshot.state)) done.abort()
+    })
+    try {
+      for (const wait of schedule) {
+        if (wait) await delay(wait, active)
+        active.throwIfAborted()
+        void this.sample(player, active).catch(() => {})
+      }
+      await delay(250, active)
+      throw new SpotifyError(this.snapshot.error || 'SDK пока не подтвердил действие. Проверь плеер и повтори попытку.')
+    } catch (error) {
+      if (!done.signal.aborted) throw error
+    } finally {
+      unsubscribe()
+      done.abort()
+      if (this.confirming === done) this.confirming = undefined
     }
-    throw new SpotifyError(this.snapshot.error || 'SDK пока не подтвердил действие. Проверь плеер и повтори попытку.')
   }
 
   private async run(action: (player: Spotify.Player, deviceId: string, signal: AbortSignal) => Promise<void>, event: string) {
     const { player, deviceId, lifecycle } = this
     if (!player || !deviceId || !lifecycle || this.snapshot.busy || !this.available || this.snapshot.status !== 'ready') return false
-    const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(45_000)])
+    const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(25_000)])
     this.update({ busy: true, error: '' })
     try {
-      await action(player, deviceId, signal)
-      if (signal.aborted || this.deviceId !== deviceId) return false
+      const timeout = new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+      await Promise.race([action(player, deviceId, signal), timeout])
+      if (this.queued) return false
+      if (signal.aborted || !this.available || this.deviceId !== deviceId) return false
       this.update({}, event)
       return true
     } catch (error) {
-      if (!lifecycle.signal.aborted) {
+      if (!lifecycle.signal.aborted && !this.queued) {
         this.update({ error: errorMessage(error, this.snapshot.error || 'Плеер не выполнил действие. Повтори попытку.') }, 'Команда не подтверждена')
       }
       return false
     } finally {
-      if (!lifecycle.signal.aborted) this.update({ busy: false })
+      if (!lifecycle.signal.aborted) {
+        const queued = this.queued
+        this.queued = undefined
+        this.update({ busy: false, ...(!queued && { pending: undefined, pendingUri: undefined }) })
+        if (queued) {
+          if (this.available) void this.start(queued.selection, queued.activation).then(queued.finish)
+          else {
+            this.update({ pending: undefined, pendingUri: undefined })
+            queued.finish(false)
+          }
+        } else {
+          const skip = this.skips.shift()
+          if (skip && this.available) void this.command(skip)
+        }
+      }
     }
   }
 
-  preparePlayback = () => {
-    if (navigator.userActivation?.isActive === false) return
-    void this.player?.activateElement().catch(() => { /* An explicit play action can activate the SDK again. */ })
+  play = (selection: PlaySelection, track?: Track): Promise<boolean> => {
+    if (!this.player || (this.snapshot.status !== 'connecting' && !this.available)) return Promise.resolve(false)
+    // Activate during the user gesture, even if a previous PUT is still in flight.
+    const activation = this.player.activateElement().then(() => true, () => false)
+    this.skips = []
+    this.update({ pendingUri: selection.uri, pending: track })
+    if (this.available && !this.snapshot.busy) return this.start(selection, activation)
+    return new Promise(resolve => {
+      this.queued?.finish(false)
+      this.queued = { selection, activation, finish: resolve }
+      this.confirming?.abort()
+    })
   }
 
-  play = (selection: PlaySelection, { activate = true }: { activate?: boolean } = {}) => this.run(async (player, deviceId, signal) => {
-    if (activate) await player.activateElement()
+  private start = (selection: PlaySelection, activation: Promise<boolean>) => this.run(async (player, deviceId, signal) => {
+    if (!await activation) throw new SpotifyError('Нажми на трек ещё раз, чтобы разрешить звук.')
+    if (this.queued || !this.available || this.deviceId !== deviceId) return
     signal.throwIfAborted()
     try {
       await this.api.start(deviceId, selection, signal)
     } catch (error) {
-      if (!(error instanceof SpotifyError) || error.status !== 404) throw error
+      if (this.queued || !(error instanceof SpotifyError) || error.status !== 404) throw error
       const device = await this.verifiedDevice(deviceId, signal)
+      if (this.queued) return
       if (!device.is_active) {
         await this.api.transfer(deviceId, signal)
         for (const wait of [250, 600, 1100]) {
           await delay(wait, signal)
+          if (this.queued) return
           if ((await this.api.device(deviceId, signal))?.is_active) break
         }
       }
@@ -340,9 +415,15 @@ export class AtmospherePlayer {
       (mode === 'shuffle' ? state.shuffle === nextShuffle : state.repeat_mode === nextRepeat)))
   }, 'Режим воспроизведения обновлён')
 
+  skip = (direction: 'next' | 'previous') => {
+    if (!this.snapshot.busy) void this.command(direction)
+    else if (this.skips.length < 10) this.skips.push(direction)
+  }
+
   command = (command: Command, value = 0) => this.run(async (player, _deviceId, signal) => {
     const before = this.snapshot.state
     if (!before || !canCommand(before, command)) throw new SpotifyError('Действие недоступно для текущего трека.')
+    const revision = this.revision
     switch (command) {
       case 'resume':
         await player.activateElement()
@@ -355,7 +436,6 @@ export class AtmospherePlayer {
       default:
         await player[commandMethod[command]]()
     }
-    const revision = this.revision
     await this.confirm(player, signal, state => {
       if (!state || state.loading) return false
       if (command === 'pause' || command === 'resume') return state.paused === (command === 'pause')

@@ -3,7 +3,7 @@ import { apiUrl, type Page, type SavedTrack, type SpotifyApi, type Track } from 
 import { SpotifyError } from './auth'
 import { errorMessage } from './player'
 
-const firstPage = 'me/tracks?limit=20'
+const firstPage = 'me/tracks?limit=50'
 export const libraryAccessMessage = 'Spotify не дал доступ к медиатеке. Выйди из Atmosphere, войди снова и разреши доступ к сохранённым трекам.'
 
 type Library = {

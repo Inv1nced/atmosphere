@@ -1,4 +1,4 @@
-import { Activity, createContext, useContext, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type TouchEvent } from 'react'
+import { Activity, createContext, useContext, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type TouchEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beginLogin, SpotifyError, SpotifySession } from './auth'
 import { artistId, canSaveTrack, followingTracks, playable, searchPageSize, SpotifyApi, type Album, type Artist, type ArtistCredit, type Page, type Playlist, type PlaylistEntry, type PlaySelection, type Track } from './api'
@@ -17,6 +17,7 @@ import '@fontsource-variable/pixelify-sans'
 import './styles.css'
 import './pixel.css'
 import './liked-gallery.css'
+import './mobile.css'
 
 function spotifyLink(uri: string, url?: string) {
   try {
@@ -165,8 +166,8 @@ function PlaylistGrid({ api, select }: { api: SpotifyApi; select: (playlist: Pla
 }
 
 type TrackHandlers = {
-  canPlay: boolean; play: (selection: PlaySelection, options?: { activate?: boolean }) => void
-  preparePlayback: () => void; currentUri?: string; playing: boolean
+  canPlay: boolean; play: (selection: PlaySelection, track?: Track) => void
+  currentUri?: string; linkedUri?: string; playing: boolean
 }
 
 const OpenArtist = createContext<(artist: ArtistCredit & { id: string }) => void>(() => {})
@@ -188,12 +189,12 @@ function TrackRow({ track, handlers, playlist, following, blocked = false, actio
 }) {
   const link = spotifyLink(track.uri, track.external_urls?.spotify)
   const available = !blocked && playable(track)
-  const current = track.uri === handlers.currentUri
+  const current = track.uri === handlers.currentUri || track.uri === handlers.linkedUri
   return <li className="track-row" data-current={current}>
     <div className="row-play">
       <button className="row-play-target" disabled={!handlers.canPlay || !available} aria-label={`Включить: ${track.name}`}
         title={available ? undefined : 'Трек недоступен для запуска'}
-        onClick={() => handlers.play({ uri: track.uri, playlist, following: typeof following === 'function' ? following() : following })} />
+        onClick={() => handlers.play({ uri: track.uri, playlist, following: typeof following === 'function' ? following() : following }, track)} />
       <span className="row-indicator" aria-hidden="true">
         {position !== undefined && <span className="liked-row-number">{position.toLocaleString('ru-RU')}</span>}
         <Icon name={current && handlers.playing ? 'player' : 'play'} />
@@ -239,7 +240,7 @@ function PlaylistTracks({ api, playlist, handlers }: { api: SpotifyApi; playlist
 
 const gallerySoundKey = 'atmosphere.gallery-sound'
 const galleryRadius = 2
-const galleryPlayDelay = 500
+const likedQueueLimit = 99
 
 function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderActions }: {
   tracks: Track[]; handlers: TrackHandlers; total?: number; hasMore: boolean; loadMore: () => void
@@ -251,52 +252,44 @@ function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderAction
   })
   const stage = useRef<HTMLDivElement>(null)
   const audio = useRef<HTMLAudioElement>(null)
-  const pendingPlay = useRef<{ uri: string; due: number } | null>(null)
   const drag = useRef<{ id: number; x: number; y: number; moved: boolean } | null>(null)
   const dragged = useRef(false)
   const wheel = useRef({ sum: 0, last: 0, switched: -Infinity })
-  const match = selection ? tracks.findIndex(track => track.uri === selection.uri) : -1
+  const synced = tracks.findIndex(track => track.uri === handlers.currentUri || track.uri === handlers.linkedUri)
+  const match = synced >= 0 && handlers.canPlay ? synced : tracks.findIndex(track => track.uri === selection?.uri)
   const count = tracks.length
   const last = count - 1
   const index = match >= 0 ? match : Math.min(selection?.index ?? 0, last)
   const track = tracks[index]
-  const { canPlay: playerReady, preparePlayback } = handlers
+  const { play, canPlay: ready } = handlers
 
   useEffect(() => {
     if (hasMore && index >= last - galleryRadius - 1) loadMore()
   }, [hasMore, index, last, loadMore])
 
-  const playSelected = useEffectEvent((request: NonNullable<typeof pendingPlay.current>) => {
-    if (pendingPlay.current !== request || !handlers.canPlay) return
-    pendingPlay.current = null
-    if (!playable(track) || track.uri !== request.uri || (handlers.currentUri === track.uri && handlers.playing)) return
-    handlers.play({ uri: track.uri, following: followingTracks(tracks, index).slice(0, 19) }, { activate: false })
-  })
-
-  useEffect(() => () => { pendingPlay.current = null }, [])
-
-  useEffect(() => {
-    const request = pendingPlay.current
-    if (!request || !playerReady || selection?.uri !== request.uri) return
-    const timer = window.setTimeout(() => playSelected(request), Math.max(0, request.due - performance.now()))
-    return () => window.clearTimeout(timer)
-  }, [playerReady, selection])
-
   const choose = useCallback((next: number) => {
     if (hasMore && next >= count) return
     if (count < 2) return
-    const target = (next + count) % count
+    const direction = next < index ? -1 : 1
+    let target = (next + count) % count
+    while (target !== index && !playable(tracks[target])) {
+      if (hasMore && direction > 0 && target === last) {
+        loadMore()
+        return
+      }
+      target = (target + direction + count) % count
+    }
     if (target === index) return
     const nextTrack = tracks[target]
-    pendingPlay.current = playable(nextTrack) ? { uri: nextTrack.uri, due: performance.now() + galleryPlayDelay } : null
-    if (pendingPlay.current) preparePlayback()
+    if (!playable(nextTrack)) return
+    if (ready) play({ uri: nextTrack.uri, following: followingTracks(tracks, target, likedQueueLimit) }, nextTrack)
     select({ uri: nextTrack.uri, index: target })
     if (sound && audio.current) {
       audio.current.volume = 0.72
       audio.current.currentTime = 0
       void audio.current.play().catch(() => { /* Sound is optional if the browser blocks it. */ })
     }
-  }, [count, hasMore, index, preparePlayback, sound, tracks])
+  }, [count, hasMore, index, last, loadMore, play, ready, sound, tracks])
 
   useEffect(() => {
     const element = stage.current
@@ -390,12 +383,11 @@ function LikedGallery({ tracks, handlers, total, hasMore, loadMore, renderAction
           onClick={() => {
             if (!active) choose(itemIndex)
             else if (canPlay) {
-              pendingPlay.current = null
-              handlers.play({ uri: item.uri, following: followingTracks(tracks, index).slice(0, 19) })
+              handlers.play({ uri: item.uri, following: followingTracks(tracks, index, likedQueueLimit) }, item)
             }
           }}>
           <Cover src={item.album?.images?.[0]?.url} eager size={96} />
-          {active && <span className="liked-tile-signal"><Icon name={handlers.playing && item.uri === handlers.currentUri ? 'player' : 'play'} /></span>}
+          {active && <span className="liked-tile-signal"><Icon name={handlers.playing && (item.uri === handlers.currentUri || item.uri === handlers.linkedUri) ? 'player' : 'play'} /></span>}
         </button>
       })}
     </div>
@@ -448,6 +440,11 @@ function LikedTracks({ api, handlers, revision }: {
     if (!tracks.length && hasMore && !loading && !error) loadMore()
   }, [tracks.length, hasMore, loading, error, loadMore])
 
+  // Warm the next page once, without walking the entire library.
+  useEffect(() => {
+    if (tracks.length === 50 && hasMore && !loading && !error) loadMore()
+  }, [tracks.length, hasMore, loading, error, loadMore])
+
   function toggleList() {
     const element = pane.current
     if (element && list) scrollPosition.current = element.scrollTop
@@ -490,7 +487,7 @@ function LikedTracks({ api, handlers, revision }: {
           </div>
           <ul className="list liked-list" aria-label="Любимые треки">
             {tracks.map((track, index) => <TrackRow key={track.uri} track={track} position={index + 1} handlers={handlers}
-              following={() => followingTracks(tracks, index).slice(0, 19)} actions={removeAction(track)} />)}
+              following={() => followingTracks(tracks, index, likedQueueLimit)} actions={removeAction(track)} />)}
           </ul>
           <div ref={sentinel} aria-hidden="true" />
         </>}
@@ -728,7 +725,7 @@ function Transport({ engine, snapshot, track }: {
   engine: AtmospherePlayer; snapshot: PlaybackSnapshot; track: NowPlaying | null
 }) {
   const { status, busy, state } = snapshot
-  const enabled = status === 'ready' && !busy
+  const enabled = status === 'ready' && !busy && !snapshot.pendingUri
   const toggle = state && !state.paused ? 'pause' : 'resume'
   const repeat = state?.repeat_mode ?? 0
   const label = toggle === 'pause' ? 'Пауза' : 'Продолжить'
@@ -742,11 +739,13 @@ function Transport({ engine, snapshot, track }: {
     <IconButton icon="shuffle" label="Перемешать" active={state?.shuffle ?? false}
       disabled={!enabled || !state || state.disallows?.toggling_shuffle} onClick={() => { void engine.playbackMode('shuffle') }} />
     <IconButton icon="previous" label="Предыдущий трек"
-      disabled={!enabled || !canCommand(state, 'previous')} onClick={() => { void engine.command('previous') }} />
-    <IconButton icon={toggle === 'pause' ? 'pause' : 'play'} label={label} className="main-transport"
-      disabled={!enabled || (state ? !canCommand(state, toggle) : !track)} onClick={togglePlayback} />
+      disabled={status !== 'ready' || !canCommand(state, 'previous')} onClick={() => engine.skip('previous')} />
+    <IconButton icon={toggle === 'pause' ? 'pause' : 'play'} label={snapshot.pendingUri ? 'Запускаем трек…' : label} className="main-transport"
+      disabled={!enabled || (state ? !canCommand(state, toggle) : !track)} onClick={togglePlayback}>
+      {snapshot.pendingUri && <span className="pending-dots" aria-hidden="true">•••</span>}
+    </IconButton>
     <IconButton icon="next" label="Следующий трек"
-      disabled={!enabled || !canCommand(state, 'next')} onClick={() => { void engine.command('next') }} />
+      disabled={status !== 'ready' || !canCommand(state, 'next')} onClick={() => engine.skip('next')} />
     <IconButton icon="repeat" label={['Повтор выключен', 'Повтор очереди', 'Повтор трека'][repeat]} active={repeat !== 0}
       disabled={!enabled || !state || (repeat === 0 ? state.disallows?.toggling_repeat_context : repeat === 1 ? state.disallows?.toggling_repeat_track : false)}
       onClick={() => { void engine.playbackMode('repeat') }}>{repeat === 2 && <span className="repeat-one">1</span>}</IconButton>
@@ -775,8 +774,8 @@ function PlayerPanel({ engine, snapshot, track, genre, open }: {
   engine: AtmospherePlayer; snapshot: PlaybackSnapshot; track: NowPlaying | null; genre?: GenreResult; open: () => void
 }) {
   const link = track && spotifyLink(track.uri)
-  const playing = Boolean(snapshot.state && !snapshot.state.paused && !snapshot.state.loading)
-  return <footer className="mini-player clipped" aria-label="Мини-плеер">
+  const playing = Boolean(!snapshot.pending && snapshot.state && !snapshot.state.paused && !snapshot.state.loading)
+  return <footer className="mini-player clipped" aria-busy={!!snapshot.pendingUri} aria-label="Мини-плеер">
     <PlaybackNotice snapshot={snapshot} engine={engine} />
     <div className="mini-player-row">
       <div className="playing">
@@ -789,7 +788,7 @@ function PlayerPanel({ engine, snapshot, track, genre, open }: {
       </div>
       <Transport engine={engine} snapshot={snapshot} track={track} />
       <div className="mini-levels"><Equalizer active={playing} compact /><Volume engine={engine} snapshot={snapshot} /></div>
-      <Progress key={track?.uri} engine={engine} state={snapshot.state} sampledAt={snapshot.sampledAt} track={track} enabled={!snapshot.busy && snapshot.status === 'ready'} />
+      <Progress key={track?.uri} engine={engine} state={snapshot.pending ? null : snapshot.state} sampledAt={snapshot.sampledAt} track={track} enabled={!snapshot.busy && snapshot.status === 'ready'} />
     </div>
   </footer>
 }
@@ -802,8 +801,8 @@ function FullPlayer({ engine, snapshot, track, genre, disc, findMusic }: {
   engine: AtmospherePlayer; snapshot: PlaybackSnapshot; track: NowPlaying | null; genre?: GenreResult; disc: string; findMusic: () => void
 }) {
   const link = track && spotifyLink(track.uri)
-  const playing = Boolean(snapshot.state && !snapshot.state.paused && !snapshot.state.loading)
-  return <section className="full-player" aria-label="Проигрыватель">
+  const playing = Boolean(!snapshot.pending && snapshot.state && !snapshot.state.paused && !snapshot.state.loading)
+  return <section className="full-player" aria-busy={!!snapshot.pendingUri} aria-label="Проигрыватель">
     <PlaybackNotice snapshot={snapshot} engine={engine} />
     <div className="full-art">
       <img className="vinyl" src={disc} alt="" data-active={playing} width={88} height={88} />
@@ -816,7 +815,7 @@ function FullPlayer({ engine, snapshot, track, genre, disc, findMusic }: {
     </div>
     <div className="full-timeline">
       <Equalizer active={playing} />
-      <Progress key={track?.uri} engine={engine} state={snapshot.state} sampledAt={snapshot.sampledAt} track={track} enabled={!snapshot.busy && snapshot.status === 'ready'} />
+      <Progress key={track?.uri} engine={engine} state={snapshot.pending ? null : snapshot.state} sampledAt={snapshot.sampledAt} track={track} enabled={!snapshot.busy && snapshot.status === 'ready'} />
     </div>
     <Transport engine={engine} snapshot={snapshot} track={track} />
   </section>
@@ -1021,9 +1020,14 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
   const [artistGenres, setArtistGenres] = useGenrePreference('local')
   const [genreLookup, setGenreLookup] = useGenrePreference('lookup')
   const [genreColors, setGenreColors] = useGenrePreference('accent')
-  const genre = useCurrentGenre(live, artistGenres, genreLookup)
+  const pending = snapshot.pending
+  const genre = useCurrentGenre(pending ? null : live, artistGenres, genreLookup)
   const genreColor = genreAccent(genre, genreColors)
-  const track = live ? fromPlayback(live, snapshot.sampledAt) : lastTrack
+  const track: NowPlaying | null = pending ? {
+    uri: pending.uri, name: pending.name, artistCredits: pending.artists,
+    artists: pending.artists?.map(artist => artist.name).join(', ') || 'Исполнитель неизвестен',
+    cover: pending.album?.images?.[0]?.url, duration: pending.duration_ms ?? 0, position: 0,
+  } : live ? fromPlayback(live, snapshot.sampledAt) : lastTrack
   const [intro, setIntro] = useState(showIntro)
   const endIntro = useCallback(() => setIntro(false), [])
   const [screen, setScreen] = useState<Screen>('liked')
@@ -1083,10 +1087,14 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
 
   useEffect(() => {
     const online = () => { void engine.connect() }
+    document.addEventListener('visibilitychange', engine.refresh)
+    window.addEventListener('pageshow', engine.refresh)
     window.addEventListener('online', online)
     window.addEventListener('offline', engine.offline)
     online()
     return () => {
+      document.removeEventListener('visibilitychange', engine.refresh)
+      window.removeEventListener('pageshow', engine.refresh)
       window.removeEventListener('online', online)
       window.removeEventListener('offline', engine.offline)
       engine.stop()
@@ -1112,11 +1120,11 @@ function Workspace({ session, api, accountError, profile, accountId, logout, sho
   }
 
   const handlers: TrackHandlers = {
-    canPlay: snapshot.status === 'ready' && !snapshot.busy,
-    play: (selection, options) => { void engine.play(selection, options) },
-    preparePlayback: engine.preparePlayback,
-    currentUri: track?.uri,
-    playing: Boolean(live && !live.paused && !live.loading),
+    canPlay: engine.canSelect(),
+    play: engine.play,
+    currentUri: snapshot.pendingUri ?? track?.uri,
+    linkedUri: snapshot.pendingUri ? undefined : live?.track_window.current_track.linked_from?.uri ?? undefined,
+    playing: Boolean(!pending && live && !live.paused && !live.loading),
   }
 
   return <OpenArtist.Provider value={openArtist}><div className="pixel-app" data-full={full}
